@@ -2,9 +2,10 @@
 
 from dataclasses import replace
 from datetime import datetime, timezone
+from math import isclose
 
 DELAY_ADVANCES = {'delay_2h': 1, 'delay_4h': 2, 'low_fuel': 3}
-SEPARATION_DEGREES = 10
+SEPARATION_DEGREES = 0.1
 RUNWAY_DELAY_SECONDS = 30
 
 
@@ -20,13 +21,18 @@ def advance_in_queue(request_ids, request_id, positions):
 def separation(left, right):
     """Return the two angular differences; longitude wraps at the antimeridian."""
     latitude = abs(left.latitude - right.latitude)
-    longitude = abs((left.longitude - right.longitude + 180) % 360 - 180)
+    longitude_delta = abs(left.longitude - right.longitude)
+    longitude = min(longitude_delta, 360 - longitude_delta)
     return latitude, longitude
 
 
 def unsafe_separation(left, right):
-    """The classroom rule is satisfied when either axis is at least ten degrees."""
-    return max(separation(left, right)) < SEPARATION_DEGREES
+    """Both axes must be below the threshold for separation to be unsafe."""
+    distance = max(separation(left, right))
+    # Float subtraction and antimeridian wrapping can round an exact boundary down.
+    return distance < SEPARATION_DEGREES and not isclose(
+        distance, SEPARATION_DEGREES, rel_tol=0, abs_tol=1e-13
+    )
 
 
 def current_airborne(aircraft, now, max_track_age_seconds):
@@ -44,7 +50,11 @@ def corrective_target(moving, traffic):
         if not -90 <= latitude <= 90:
             continue
         for longitude_step in (SEPARATION_DEGREES, -SEPARATION_DEGREES):
-            longitude = (moving.longitude + longitude_step + 180) % 360 - 180
+            longitude = moving.longitude + longitude_step
+            if longitude >= 180:
+                longitude -= 360
+            elif longitude < -180:
+                longitude += 360
             candidate = replace(moving, latitude=latitude, longitude=longitude)
             if all(other.id == moving.id or not unsafe_separation(candidate, other) for other in traffic):
                 return {'latitude': latitude, 'longitude': longitude,

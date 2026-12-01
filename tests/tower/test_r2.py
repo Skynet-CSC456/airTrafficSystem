@@ -153,21 +153,27 @@ def test_landing_keeps_stationary_ownership_after_deadline(system):
     assert queue(tower) == ['B']
 
 
-@pytest.mark.parametrize(('coordinates', 'expected'), [
-    ((9, 9), True), ((10, 1), False), ((1, 10), False), ((0, 179), False),
+@pytest.mark.parametrize(('left', 'right', 'expected'), [
+    ((0, 0), (.09, .09), True),
+    ((0, 0), (.1, .01), False),
+    ((0, 0), (.01, -.1), False),
+    ((40, -73), (40.1, -73.01), False),
+    ((40, -73), (40.01, -72.9), False),
+    ((40, -73), (40.0999999999, -73.01), True),
+    ((0, 179.975), (0, -179.975), True),
+    ((0, 179.95), (0, -179.95), False),
+    ((0, 180), (0, -180), True),
 ])
-def test_separation_is_safe_at_ten_degrees_on_either_axis(coordinates, expected):
-    left = SimpleNamespace(latitude=0, longitude=0)
-    right = SimpleNamespace(latitude=coordinates[0], longitude=coordinates[1])
-    assert unsafe_separation(left, right) is expected
-    assert unsafe_separation(SimpleNamespace(latitude=0, longitude=-179),
-                             SimpleNamespace(latitude=0, longitude=179))
+def test_separation_at_point_one_degree_on_either_axis(left, right, expected):
+    def point(coordinates):
+        return SimpleNamespace(latitude=coordinates[0], longitude=coordinates[1])
+    assert unsafe_separation(point(left), point(right)) is expected
 
 
 def test_separation_alert_is_correlated_and_resolves_only_with_radar_data(system):
     db, tower, store, clock, _ = system
     plane(store, 'A', latitude=40, longitude=-73)
-    plane(store, 'B', latitude=41, longitude=-74)
+    plane(store, 'B', latitude=40.04, longitude=-73.04)
     run_cycle(db, tower)
     alert, = messages(db, Team.COMMAND, 'unsafe_separation')
     assert alert.metadata['aircraft_ids'] == ['A', 'B']
@@ -177,7 +183,7 @@ def test_separation_alert_is_correlated_and_resolves_only_with_radar_data(system
     assert len(messages(db, Team.COMMAND, 'unsafe_separation')) == 1
     assert not messages(db, Team.COMMAND, 'unsafe_separation_resolved')
     clock.now += 1
-    update(store, 'B', latitude=50)
+    update(store, 'B', latitude=40.1)
     send(db, 'unsafe_separation_resolved', 'resolved', conflict_id=alert.metadata['conflict_id'])
     run_cycle(db, tower)
     resolved, = messages(db, Team.COMMAND, 'unsafe_separation_resolved')
@@ -271,25 +277,26 @@ def test_repeated_one_second_signals_do_not_stack_across_restart(system):
 def test_corrective_target_checks_other_tracks_and_wraps_at_pole(system):
     from src.tower._r2_policy import corrective_target
     db, tower, store, clock, _ = system
-    plane(store, 'A', latitude=89, longitude=179)
-    plane(store, 'B', latitude=89, longitude=-179)
-    plane(store, 'C', latitude=79, longitude=-169)
+    plane(store, 'A', latitude=89.95, longitude=179.99)
+    plane(store, 'B', latitude=89.95, longitude=-179.99)
+    plane(store, 'C', latitude=89.85, longitude=-179.89)
     target = corrective_target(store.get('B'), store.list())
-    assert target == {'latitude': 79, 'longitude': 171, 'latitude_step': -10, 'longitude_step': -10}
+    assert target == pytest.approx({'latitude': 89.85, 'longitude': 179.91,
+                                    'latitude_step': -.1, 'longitude_step': -.1})
     run_cycle(db, tower)
     order, = messages(db, Team.RADAR, 'change_position')
     assert order.metadata['aircraft_id'] == 'B'
     assert order.metadata['aircraft_ids'] == ['A', 'B']
-    assert order.metadata['observed_position'] == {'latitude': 89, 'longitude': -179}
+    assert order.metadata['observed_position'] == {'latitude': 89.95, 'longitude': -179.99}
     assert order.metadata['observed_at'] == store.get('B').timestamp
-    assert store.get('B').latitude == 89
+    assert store.get('B').latitude == 89.95
     run_cycle(db, tower)
     assert len(messages(db, Team.RADAR, 'change_position')) == 1
-    assert not store.update(replace(store.get('B'), latitude=79, longitude=171))
+    assert not store.update(replace(store.get('B'), latitude=target['latitude'], longitude=target['longitude']))
     run_cycle(db, tower)
     assert not messages(db, Team.COMMAND, 'unsafe_separation_resolved')
     clock.now += 1
-    update(store, 'B', latitude=79, longitude=171)
+    update(store, 'B', latitude=target['latitude'], longitude=target['longitude'])
     run_cycle(db, tower)
     resolved, = messages(db, Team.COMMAND, 'unsafe_separation_resolved')
     assert resolved.metadata['conflict_id'] == order.metadata['conflict_id']
@@ -311,3 +318,13 @@ def test_manual_assignment_uses_r2_deadline_and_authoritative_fifo(system):
     completed, = tower.release_due()
     assert completed['request_id'] == assigned['request_id']
     assert tower.occupancy(aircraft_id='A')[0]['phase'] == 'parked'
+
+
+def test_correction_can_reach_latitude_bound_and_wrap_eastbound(system):
+    from src.tower._r2_policy import corrective_target
+    _, _, store, _, _ = system
+    plane(store, 'A', latitude=89.9, longitude=179.96)
+    plane(store, 'B', latitude=89.88, longitude=179.95)
+    target = corrective_target(store.get('A'), store.list())
+    assert target == pytest.approx({'latitude': 90, 'longitude': -179.94,
+                                    'latitude_step': .1, 'longitude_step': .1})
