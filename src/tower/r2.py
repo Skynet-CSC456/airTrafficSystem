@@ -111,6 +111,16 @@ class TowerR2Service(OccupancyTowerService):
         with self._db.transaction():
             if not self._requests.record_event(event):
                 return
+            if event['type'] == 'separation_correction_rejected':
+                for row in self._db.list_shared_state(category='tower_r2_separation'):
+                    alert = row['payload']
+                    instruction = alert.get('instruction') or {}
+                    if (instruction.get('conflict_id') == event['conflict_id'] and
+                            instruction.get('correction_id') == event['correction_id']):
+                        alert.pop('instruction')
+                        self._db.upsert_shared_state(row['key'], alert, category='tower_r2_separation')
+                        break
+                return
             if event['type'] == 'unsafe_separation_resolved':
                 self.evaluate_separation(conflict_id=event['conflict_id'])
                 return
@@ -136,7 +146,7 @@ class TowerR2Service(OccupancyTowerService):
             for row in self._db.list_shared_state(category='tower_r2_separation'):
                 previous = row['payload']
                 order = previous.get('instruction')
-                if previous['active'] and order and order['aircraft_id'] in by_id:
+                if order and order['aircraft_id'] in by_id:
                     moving = by_id[order['aircraft_id']]
                     if moving.timestamp == order['observed_at']:
                         pending[moving.id] = replace(moving, latitude=order['latitude'],
@@ -149,36 +159,56 @@ class TowerR2Service(OccupancyTowerService):
                 if conflict_id is not None and alert.get('conflict_id') != conflict_id:
                     continue
                 unsafe = unsafe_separation(left, right)
-                if unsafe == alert.get('active', False):
+                was_active = alert.get('active', False)
+                if not unsafe and not was_active:
                     continue
-                latitude, longitude = separation(left, right)
-                payload = {
-                    'conflict_id': str(uuid4()) if unsafe else alert['conflict_id'],
-                    'aircraft_ids': [left.id, right.id], 'latitude_delta_degrees': latitude,
-                    'longitude_delta_degrees': longitude,
-                    'observation_timestamps': [left.timestamp, right.timestamp], 'severity': 1,
-                    'active': unsafe,
-                }
-                message_type = 'unsafe_separation' if unsafe else 'unsafe_separation_resolved'
-                content = 'Unsafe Separation' if unsafe else 'Unsafe Separation Resolved'
-                if unsafe:
-                    for moving in (right, left):
-                        if moving.id in pending:
-                            continue
-                        target = corrective_target(moving, [*aircraft, *pending.values()])
-                        if target is None:
-                            continue
-                        instruction = {**target, 'aircraft_id': moving.id,
-                                       'observed_at': moving.timestamp,
-                                       'observed_position': {'latitude': moving.latitude,
-                                                             'longitude': moving.longitude},
-                                       'aircraft_ids': payload['aircraft_ids'],
-                                       'conflict_id': payload['conflict_id']}
-                        send_r2_message(self._db, Team.RADAR, 'change_position',
-                                        'Unsafe Separation', instruction)
-                        payload['instruction'] = instruction
-                        pending[moving.id] = replace(moving, latitude=target['latitude'],
-                                                     longitude=target['longitude'])
-                        break
-                send_r2_message(self._db, Team.COMMAND, message_type, content, payload)
-                self._db.upsert_shared_state(key, payload, category='tower_r2_separation')
+                if unsafe and was_active:
+                    payload = alert
+                else:
+                    latitude, longitude = separation(left, right)
+                    payload = {
+                        'conflict_id': str(uuid4()) if unsafe else alert['conflict_id'],
+                        'aircraft_ids': [left.id, right.id], 'latitude_delta_degrees': latitude,
+                        'longitude_delta_degrees': longitude,
+                        'observation_timestamps': [left.timestamp, right.timestamp],
+                        'severity': 1, 'active': unsafe,
+                    }
+                    # Preserve a still-pending instruction until Radar consumes it or
+                    # the referenced observation advances.
+                    previous_order = alert.get('instruction')
+                    if previous_order and previous_order['aircraft_id'] in pending:
+                        payload['instruction'] = previous_order
+                instruction = None
+                if unsafe and conflict_id is None and left.id not in pending and right.id not in pending:
+                    instruction = self._plan_separation_correction(left, right, aircraft, pending, payload)
+                if unsafe != was_active:
+                    message_type = 'unsafe_separation' if unsafe else 'unsafe_separation_resolved'
+                    content = 'Unsafe Separation' if unsafe else 'Unsafe Separation Resolved'
+                    public = {key: value for key, value in payload.items() if key != 'correction_attempts'}
+                    if not unsafe or instruction is None:
+                        public.pop('instruction', None)
+                    send_r2_message(self._db, Team.COMMAND, message_type, content, public)
+                if unsafe != was_active or instruction is not None:
+                    self._db.upsert_shared_state(key, payload, category='tower_r2_separation')
+
+    def _plan_separation_correction(self, left, right, aircraft, pending, alert):
+        attempts = alert.setdefault('correction_attempts', {})
+        for moving in (right, left):
+            previous = attempts.get(moving.id, {})
+            count = previous.get('count', 0) if previous.get('observed_at') == moving.timestamp else 0
+            if count >= 2:
+                continue
+            # Other aircraft can still be at either their observed or instructed positions.
+            target = corrective_target(moving, [*aircraft, *pending.values()])
+            if target is None:
+                continue
+            instruction = {**target, 'aircraft_id': moving.id, 'correction_id': str(uuid4()),
+                           'observed_at': moving.timestamp,
+                           'observed_position': {'latitude': moving.latitude, 'longitude': moving.longitude},
+                           'aircraft_ids': alert['aircraft_ids'], 'conflict_id': alert['conflict_id']}
+            send_r2_message(self._db, Team.RADAR, 'change_position', 'Unsafe Separation', instruction)
+            alert['instruction'] = instruction
+            attempts[moving.id] = {'observed_at': moving.timestamp, 'count': count + 1}
+            pending[moving.id] = replace(moving, latitude=target['latitude'], longitude=target['longitude'])
+            return instruction
+        return None

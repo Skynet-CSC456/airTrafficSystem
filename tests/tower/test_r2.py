@@ -328,3 +328,52 @@ def test_correction_can_reach_latitude_bound_and_wrap_eastbound(system):
     target = corrective_target(store.get('A'), store.list())
     assert target == pytest.approx({'latitude': 90, 'longitude': -179.94,
                                     'latitude_step': .1, 'longitude_step': .1})
+
+
+def test_stale_correction_is_replanned_and_does_not_duplicate_alert(system):
+    from src.radar.separation import process_unsafe_separation
+    db, tower, store, clock, _ = system
+    plane(store, 'A')
+    plane(store, 'B', latitude=40.03)
+    run_cycle(db, tower)
+    first, = messages(db, Team.RADAR, 'change_position')
+    run_cycle(db, tower)
+    assert messages(db, Team.RADAR, 'change_position') == [first]
+    clock.now += 1
+    update(store, 'B', latitude=40.04)
+    assert not process_unsafe_separation(db, now=datetime.fromtimestamp(clock.now, timezone.utc))
+    run_cycle(db, tower)
+    _, retry = messages(db, Team.RADAR, 'change_position')
+    assert retry.metadata['observed_at'] == store.get('B').timestamp
+    assert retry.metadata['conflict_id'] == first.metadata['conflict_id']
+    assert retry.metadata['correction_id'] != first.metadata['correction_id']
+    clock.now += 1
+    assert process_unsafe_separation(db, now=datetime.fromtimestamp(clock.now, timezone.utc)) == ['B']
+    run_cycle(db, tower)
+    assert len(messages(db, Team.COMMAND, 'unsafe_separation')) == 1
+    resolved, = messages(db, Team.COMMAND, 'unsafe_separation_resolved')
+    assert resolved.metadata['conflict_id'] == first.metadata['conflict_id']
+
+
+def test_rejected_correction_retries_are_bounded_for_unchanged_tracks(system, monkeypatch):
+    from src.radar import separation as radar
+    db, tower, store, clock, _ = system
+    plane(store, 'A')
+    plane(store, 'B')
+    with monkeypatch.context() as patch:
+        patch.setattr(radar, 'update_aircraft_position', lambda *args: False)
+        for _ in range(8):
+            run_cycle(db, tower)
+            assert not radar.process_unsafe_separation(db, now=START)
+    orders = messages(db, Team.RADAR, 'change_position')
+    assert [m.metadata['aircraft_id'] for m in orders] == ['B', 'B', 'A', 'A']
+    assert len({m.metadata['correction_id'] for m in orders}) == 4
+    assert not messages(db, Team.COMMAND, 'unsafe_separation_resolved')
+    clock.now += 1
+    update(store, 'B', longitude=-73.01)
+    run_cycle(db, tower)
+    clock.now += 1
+    assert radar.process_unsafe_separation(db, now=datetime.fromtimestamp(clock.now, timezone.utc)) == ['B']
+    run_cycle(db, tower)
+    assert len(messages(db, Team.COMMAND, 'unsafe_separation')) == 1
+    assert len(messages(db, Team.COMMAND, 'unsafe_separation_resolved')) == 1
