@@ -4,7 +4,8 @@ from datetime import datetime, timezone
 
 from src.db import Team
 
-R2_INPUT_TYPES = ('conflict', 'operation_finished', 'unsafe_separation_resolved')
+R2_INPUT_TYPES = ('conflict', 'operation_finished', 'unsafe_separation_resolved',
+                  'separation_correction_rejected')
 
 
 def parse_request_metadata(metadata):
@@ -47,6 +48,7 @@ def parse_r2_event(message):
         'conflict': ('request_id', 'aircraft_id', 'reason', 'emergency'),
         'operation_finished': ('request_id', 'aircraft_id', 'operation'),
         'unsafe_separation_resolved': ('conflict_id',),
+        'separation_correction_rejected': ('conflict_id', 'correction_id'),
     }[message.message_type]
     if metadata.keys() != set(common + fields):
         raise ValueError('R2 event has missing or unexpected fields')

@@ -45,11 +45,15 @@ def current_airborne(aircraft, now, max_track_age_seconds):
 
 def corrective_target(moving, traffic):
     """Select a legal signed shift that leaves the target clear of observed traffic."""
-    for latitude_step in (SEPARATION_DEGREES, -SEPARATION_DEGREES):
-        latitude = moving.latitude + latitude_step
-        if not -90 <= latitude <= 90:
-            continue
-        for longitude_step in (SEPARATION_DEGREES, -SEPARATION_DEGREES):
+    directions = ((1, 1), (1, -1), (-1, 1), (-1, -1),
+                  (1, 0), (-1, 0), (0, 1), (0, -1))
+    for steps in range(1, 4):
+        distance = round(SEPARATION_DEGREES * steps, 10)
+        for north, east in directions:
+            latitude_step, longitude_step = north * distance, east * distance
+            latitude = moving.latitude + latitude_step
+            if not -90 <= latitude <= 90:
+                continue
             longitude = moving.longitude + longitude_step
             if longitude >= 180:
                 longitude -= 360

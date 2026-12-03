@@ -9,12 +9,17 @@ Radar to report resolution.
 The detector interprets at least 0.1 degrees on either axis as safe, uses the
 shorter longitude arc, and compares current airborne tracks. A track-age limit
 can be supplied by the classroom operator. The slides give no vertical
-threshold, maximum track age, or maneuver selection rule. Tower tries deterministic signed ±0.1-degree shifts on both axes and wraps
-longitude at the antimeridian. It rejects targets outside the latitude range or
-targets that conflict with observed traffic or another pending target. A
-correlated Radar instruction includes the timestamp of the observation used.
-A Radar client should discard the instruction if that observation has since
-changed. If there is no eligible target, the Command alert remains active.
+threshold, maximum track age, or maneuver selection rule. Tower tests diagonal
+and axial 0.1-degree targets first, then offers bounded 0.2- and 0.3-degree
+targets when nearby traffic blocks the shorter moves. It wraps longitude at the
+antimeridian and checks latitude bounds, observed traffic and pending targets.
+
+Tower reconsiders active pairs as tracks and instructions change. It waits
+while either track has a current instruction. Radar rejects stale or unusable
+instructions with their correction ID. Tower allows at most two attempts per aircraft and
+observation in a pair. If neither aircraft can move safely or the retry limit
+is reached, the alert stays active and fresh observations can make it eligible
+again.
 Tower never writes aircraft coordinates. Only a safe Radar observation can
 clear a separation alert, including after a Radar acknowledgment.
 

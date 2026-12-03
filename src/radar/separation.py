@@ -28,6 +28,16 @@ def _number(value) -> bool:
     return not isinstance(value, bool) and isinstance(value, (int, float))
 
 
+def _reject_correction(db, key, aircraft_id, conflict_id, correction_id, now):
+    if correction_id is None:
+        return
+    send_to_tower(db, 'separation_correction_rejected', 'Radar rejected coordinate correction', {
+        'event_id': f'rejected-{correction_id}', 'conflict_id': conflict_id,
+        'correction_id': correction_id,
+    }, now=now)
+    db.upsert_shared_state(key, {'aircraft_id': aircraft_id}, category='radar')
+
+
 def process_unsafe_separation(db: MessageDatabase, *, now: datetime | None = None) -> list[str]:
     """REQ-RAD-009: apply each new change_position instruction once; return the aircraft moved.
 
@@ -42,15 +52,25 @@ def process_unsafe_separation(db: MessageDatabase, *, now: datetime | None = Non
         for _, _, metadata in unprocessed_tower_messages(db, PROCESSED_KEY, (CHANGE_POSITION_TYPE,)):
             aircraft_id, conflict_id = metadata.get("aircraft_id"), metadata.get("conflict_id")
             latitude, longitude = metadata.get("latitude"), metadata.get("longitude")
+            if (not isinstance(conflict_id, str) or not conflict_id
+                    or type(metadata.get('schema_version')) is not int or metadata['schema_version'] != 1):
+                continue
+            correction_id = metadata.get('correction_id')
+            if correction_id is not None and (not isinstance(correction_id, str) or not correction_id):
+                continue
+            key = 'radar:correction:' + (correction_id or conflict_id)
+            if db.get_shared_state(key):
+                continue
             current = store.get(aircraft_id) if isinstance(aircraft_id, str) else None
-            if (current is None or not isinstance(conflict_id, str) or not conflict_id
-                    or not _number(latitude) or not _number(longitude)):
+            observed = metadata.get('observed_position')
+            if (current is None or current.altitude <= 0 or current.status == 'Parked'
+                    or not _number(latitude) or not _number(longitude)
+                    or metadata.get('observed_at') != current.timestamp
+                    or (observed is not None and observed != {
+                        'latitude': current.latitude, 'longitude': current.longitude,
+                    })):
+                _reject_correction(db, key, aircraft_id, conflict_id, correction_id, now)
                 continue
-            if type(metadata.get('schema_version')) is not int or metadata['schema_version'] != 1 or current.altitude <= 0 or current.status == 'Parked':
-                continue
-            key = 'radar:correction:' + conflict_id
-            if db.get_shared_state(key) or metadata.get('observed_at') != current.timestamp:
-                continue  # Radar has a newer observation than the one Tower used
             # The move must be newer than the aircraft's last update to pass the stale-update check.
             last = datetime.strptime(current.timestamp, TIME_FORMAT).replace(tzinfo=timezone.utc)
             timestamp = max(now, last + timedelta(seconds=1)).strftime(TIME_FORMAT)
@@ -58,11 +78,13 @@ def process_unsafe_separation(db: MessageDatabase, *, now: datetime | None = Non
                 moved_state = replace(current, latitude=float(latitude), longitude=float(longitude), timestamp=timestamp)
                 payload = {key: value for key, value in asdict(moved_state).items() if key != "runway_id"}
                 if not update_aircraft_position(store, payload):
+                    _reject_correction(db, key, aircraft_id, conflict_id, correction_id, now)
                     continue
             except ValueError:
+                _reject_correction(db, key, aircraft_id, conflict_id, correction_id, now)
                 continue  # e.g. coordinates out of range
             send_to_tower(db, RESOLVED_TYPE, f"Unsafe Separation resolved: {aircraft_id} moved", {
-                "event_id": f"separation-{conflict_id}-{aircraft_id}", "conflict_id": conflict_id,
+                "event_id": f"separation-{correction_id or conflict_id}-{aircraft_id}", "conflict_id": conflict_id,
             }, now=now)
             db.upsert_shared_state(key, {'aircraft_id': aircraft_id}, category='radar')
             moved.append(aircraft_id)

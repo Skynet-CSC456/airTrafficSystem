@@ -13,11 +13,12 @@ from src.tower.r2 import TowerR2Service
 
 
 def _process_r2_messages(db, tower, limit):
+    placeholders = ",".join("?" for _ in R2_INPUT_TYPES)
     for _ in range(limit):
         with db.transaction():
-            row = db.connection.execute("""SELECT id FROM messages AS m
+            row = db.connection.execute(f"""SELECT id FROM messages AS m
                 WHERE sender_team='radar' AND recipient_team='tower'
-                AND message_type IN (?,?,?) AND NOT EXISTS (
+                AND message_type IN ({placeholders}) AND NOT EXISTS (
                     SELECT 1 FROM tower_processed_messages WHERE message_id=m.id)
                 ORDER BY id LIMIT 1""", R2_INPUT_TYPES).fetchone()
             if row is None:
