@@ -78,6 +78,24 @@ class Application:
                 raise InputError(str(exc),403) from exc
             return self.snapshot()
 
+    def acknowledge_alert(self, conflict_id):
+        identifier(conflict_id, 'Conflict ID')
+        with self.lock, closing(create_database(self.database)) as db:
+            matches = []
+            for row in db.list_shared_state(category='tower_r2_separation'):
+                payload = row['payload']
+                if payload.get('conflict_id') == conflict_id:
+                    matches.append(row)
+            if not matches:
+                raise InputError('Unknown active separation alert', 404)
+            row = matches[0]['payload']
+            if not row.get('active', False):
+                raise InputError('Separation alert is already resolved', 409)
+            row = {**row, 'acknowledged': True,
+                   'acknowledged_at': datetime.now(timezone.utc).replace(tzinfo=None).strftime('%Y-%m-%dT%H:%M:%S')}
+            db.upsert_shared_state(matches[0]['key'], row, category='tower_r2_separation')
+            return self.snapshot()
+
     def create_aircraft(self, payload):
         identifier(payload.get('id'), 'Aircraft ID')
         expected = {'id','latitude','longitude','altitude','status'}
@@ -272,6 +290,8 @@ class Application:
                 return {'generation':generation(db)['token'],'airport':{**airport,'name':NAME,'geometry':GEOMETRY},'aircraft':aircraft,
                         'requests':domain['requests'],'queue':tower.list_queue(AIRPORT_ID),
                         'events':sorted(messages,key=lambda m:m['id'])[-200:],
+                        'acknowledged_alerts':[row['payload']['conflict_id'] for row in db.list_shared_state(category='tower_r2_separation')
+                            if row['payload'].get('active') and row['payload'].get('acknowledged')],
                         'alert_events':sorted((event for event in messages if event['sender']=='tower'
                             and event['recipient']=='command' and event['status']=='received'
                             and event['message_type'] in ('conflict','conflict_resolved',

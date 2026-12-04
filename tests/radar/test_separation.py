@@ -17,7 +17,7 @@ T = '2026-11-05T12:00:00'
 def aircraft(db):
     store = AircraftStore(db)
     store.create(AircraftState('AC1', 40.64, -73.78, 'Landing', 1000, T))
-    store.create(AircraftState('AC2', 40.65, -73.77, 'Airborne', 2000, T, runway_id='RWY 2', delay_hours=3, fuel_percent=40))
+    store.create(AircraftState('AC2', 40.6404, -73.7804, 'Airborne', 2000, T, runway_id='RWY 2', delay_hours=3, fuel_percent=40))
     return store
 
 
@@ -31,6 +31,8 @@ def test_towers_instruction_moves_the_aircraft_and_resolves_the_alert(db, tower)
     # End to end with Tower's real separation check.
     tower.cycle()
     (alert,) = tower.messages_to(Team.COMMAND, 'unsafe_separation')
+    tower.acknowledge_active_alerts()
+    tower.cycle()
     (order,) = tower.messages_to(Team.RADAR, 'change_position')
     moving = order.metadata['aircraft_id']
 
@@ -60,7 +62,7 @@ def test_move_keeps_everything_but_the_position(db):
 def test_instruction_based_on_an_old_observation_is_discarded(db):
     instruction(db, observed_at='2026-11-05T11:59:00')    # Radar has reported AC2 since
     assert process_unsafe_separation(db) == []
-    assert AircraftStore(db).get('AC2').latitude == 40.65
+    assert AircraftStore(db).get('AC2').latitude == 40.6404
     assert radar_messages(db, 'unsafe_separation_resolved') == []
 
 
@@ -92,7 +94,7 @@ def test_move_is_newer_than_a_future_timestamp(db):
 def test_invalid_instructions_are_skipped_and_not_retried(db, fields):
     instruction(db, **{**dict(aircraft_id='AC2', latitude=10.0, longitude=10.0, conflict_id='c-1'), **fields})
     assert process_unsafe_separation(db) == []
-    assert (AircraftStore(db).get('AC2').latitude, AircraftStore(db).get('AC2').longitude) == (40.65, -73.77)
+    assert (AircraftStore(db).get('AC2').latitude, AircraftStore(db).get('AC2').longitude) == (40.6404, -73.7804)
     assert radar_messages(db, 'unsafe_separation_resolved') == []
     instruction(db, conflict_id='c-2')  # a later valid instruction still works
     assert process_unsafe_separation(db) == ['AC2']
@@ -106,6 +108,8 @@ def test_other_messages_are_ignored(db):
 
 
 def test_radar_tick_carries_out_instructions(db, tower):
+    tower.cycle()
+    tower.acknowledge_active_alerts()
     tower.cycle()
     radar_tick(db)
     tower.cycle()

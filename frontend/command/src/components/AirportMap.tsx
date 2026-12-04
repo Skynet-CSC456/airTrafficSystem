@@ -2,23 +2,50 @@ import { useAirportView } from '../useAirportView';
 import { naturalOrder, airportProjection, aircraftLabels } from './airportLayout';
 import { showOnMap } from '../presentation';
 import type { Airport, Aircraft, Point } from '../api';
-export function AirportMap({ airport, aircraft, positions = {}, now = Date.now() }: { airport: Airport; aircraft: Aircraft[]; positions?: Record<string, Point>; now?: number }) {
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+type SeparationAnimation = { from: Point; to: Point; startedAt: number; duration: number };
+export function AirportMap({ airport, aircraft, positions = {}, now = Date.now(), alertBox }: { airport: Airport; aircraft: Aircraft[]; positions?: Record<string, Point>; now?: number; alertBox?: ReactNode }) {
   const navigation = useAirportView();
   const { zoom } = navigation;
+  const previousPositions = useRef<Record<string, Point>>({});
+  const [separationAnimations, setSeparationAnimations] = useState<Record<string, SeparationAnimation>>({});
+  useEffect(() => {
+    const next: Record<string, SeparationAnimation> = {};
+    for (const aircraftState of aircraft) {
+      const previous = previousPositions.current[aircraftState.id];
+      const current = { latitude: aircraftState.latitude, longitude: aircraftState.longitude };
+      if (previous && aircraftState.status !== 'Parked'
+          && (previous.latitude !== current.latitude || previous.longitude !== current.longitude)) {
+        next[aircraftState.id] = { from: previous, to: current, startedAt: Date.now(), duration: 12000 };
+      }
+      previousPositions.current[aircraftState.id] = current;
+    }
+    if (Object.keys(next).length) setSeparationAnimations(current => ({ ...current, ...next }));
+  }, [aircraft]);
+
+  const correctionPositions: Record<string, Point> = {};
+  for (const [id, animation] of Object.entries(separationAnimations)) {
+    const fraction = Math.max(0, Math.min(1, (now - animation.startedAt) / animation.duration));
+    const eased = fraction * fraction * (3 - 2 * fraction);
+    correctionPositions[id] = {
+      latitude: animation.from.latitude + (animation.to.latitude - animation.from.latitude) * eased,
+      longitude: animation.from.longitude + (animation.to.longitude - animation.from.longitude) * eased,
+    };
+  }
   const { x, y } = airportProjection(airport);
   const left = x(airport.geometry.west), top = y(airport.geometry.north);
   const width = x(airport.geometry.east) - left, height = y(airport.geometry.south) - top;
   const ordered = [...airport.runways].sort((a, b) => naturalOrder(a.id, b.id));
   const visible = aircraft.filter(a => showOnMap(a,now)).sort((a,b)=>a.id.localeCompare(b.id));
   const markers = visible.map(a => {
-    const position=positions[a.id] || a;
+    const position=positions[a.id] || correctionPositions[a.id] || a;
     const peers=visible.filter(other=>other.status!=='Parked' && other.latitude===a.latitude && other.longitude===a.longitude);
     const rank=Math.max(0,peers.findIndex(other=>other.id===a.id));
     return {a,id:a.id,x:Math.max(18,Math.min(982,x(position.longitude)+(positions[a.id]?0:(rank%4)*14))),
       y:Math.max(28,Math.min(572,y(position.latitude)+(positions[a.id]?0:Math.floor(rank/4)*22)))};
   });
   const labels=aircraftLabels(markers,ordered.flatMap(r=>r.points ? [{x:x(r.points[0].longitude)-9,y:y(r.points[1].latitude)+22,width:Math.max(26,r.id.length*8),height:18}] : []),zoom);
-  return <section className="panel map-panel"><div className="panel-heading"><div><span className="eyebrow">SECTOR 01 / LIVE AIRSPACE</span><h2>{airport.name}</h2></div><span className="badge">{airport.runways.length} RUNWAYS</span></div>
+  return <section className="panel map-panel"><div className="panel-heading map-panel-heading"><div><span className="eyebrow">SECTOR 01 / LIVE AIRSPACE</span><h2>{airport.name}</h2></div>{alertBox && <div className="heading-alert-slot">{alertBox}</div>}<span className="badge">{airport.runways.length} RUNWAYS</span></div>
     <div className="actions zoom"><button onClick={navigation.zoomIn}>Zoom In</button><button onClick={navigation.zoomOut}>Zoom Out</button><button onClick={navigation.reset}>Reset View</button><span>{Math.round(zoom * 100)}%</span></div>
     <svg ref={navigation.canvas} viewBox={navigation.viewBox} onPointerDown={navigation.pointerDown} onPointerMove={navigation.pointerMove} onPointerUp={navigation.pointerUp} onPointerCancel={navigation.pointerUp} style={{ touchAction: zoom > 1 ? 'none' : 'pan-y', cursor: zoom > 1 ? 'grab' : 'default' }} role="img" aria-label="Airport boundary, runways and aircraft positions">
       <defs><pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse"><path d="M 40 0 L 0 0 0 40" fill="none" stroke="#232329" strokeWidth="1"/></pattern><path id="plane" d="M0 -13 L3 -4 L13 3 L13 6 L3 3 L3 10 L7 13 L7 15 L0 12 L-7 15 L-7 13 L-3 10 L-3 3 L-13 6 L-13 3 L-3 -4Z"/></defs>

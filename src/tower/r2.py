@@ -179,7 +179,9 @@ class TowerR2Service(OccupancyTowerService):
                     if previous_order and previous_order['aircraft_id'] in pending:
                         payload['instruction'] = previous_order
                 instruction = None
-                if unsafe and conflict_id is None and left.id not in pending and right.id not in pending:
+                acknowledged = payload.get('acknowledged', False) is True
+                if (unsafe and acknowledged and conflict_id is None
+                        and left.id not in pending and right.id not in pending):
                     instruction = self._plan_separation_correction(left, right, aircraft, pending, payload)
                 if unsafe != was_active:
                     message_type = 'unsafe_separation' if unsafe else 'unsafe_separation_resolved'
