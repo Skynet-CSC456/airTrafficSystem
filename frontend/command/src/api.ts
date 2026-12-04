@@ -33,7 +33,7 @@ export interface ConflictEvent {
   positions_advanced?: number;
 }
 export interface Event { id: number; sender: string; recipient: string; message_type: string; content: string; metadata: Decision | RunwayRequest | SeparationEvent | ConflictEvent | null; sent_at: string; status: string; receipt: { received_at: string; applied_at: string | null; error: string | null } | null; }
-export interface State { alert_events?: Event[]; generation?: string; hold_operations?: boolean; airport: Airport; aircraft: Aircraft[]; requests: Decision[]; queue: Decision[]; events: Event[]; system_status: string; workers: Record<string, { healthy: boolean; error: string | null }>; }
+export interface State { acknowledged_alerts?: string[]; alert_events?: Event[]; generation?: string; hold_operations?: boolean; airport: Airport; aircraft: Aircraft[]; requests: Decision[]; queue: Decision[]; events: Event[]; system_status: string; workers: Record<string, { healthy: boolean; error: string | null }>; }
 let generation: string | undefined;
 let stateSequence = 0;
 async function call<T>(path: string, method = 'GET', body?: unknown, expectedGeneration = generation): Promise<T> {
@@ -60,6 +60,7 @@ export const api = {
   request: (aircraft_id: string, operation: Operation, request_id: string = crypto.randomUUID()) => call('/requests', 'POST', { aircraft_id, operation, request_id }),
   addRunway: (runway_id: string) => call('/runways', 'POST', { runway_id }),
   hold: (enabled: boolean) => call('/hold', 'POST', { enabled }),
+  acknowledgeAlert: (conflictId: string) => call<State>('/alerts/' + encodeURIComponent(conflictId) + '/acknowledge', 'POST', {}),
   begin: (request_id: string, automatic = false, expectedGeneration?: string) => call<Flight>('/operations/' + encodeURIComponent(request_id) + '/begin', 'POST', { automatic }, expectedGeneration),
   complete: (request_id: string, expectedGeneration?: string) => call('/operations/' + encodeURIComponent(request_id) + '/complete', 'POST', {}, expectedGeneration),
 };
