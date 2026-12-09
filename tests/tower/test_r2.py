@@ -379,3 +379,24 @@ def test_rejected_correction_retries_are_bounded_for_unchanged_tracks(system, mo
     run_cycle(db, tower)
     assert len(messages(db, Team.COMMAND, 'unsafe_separation')) == 1
     assert len(messages(db, Team.COMMAND, 'unsafe_separation_resolved')) == 1
+
+
+def test_active_separation_alert_ends_on_departure_without_radar_confirmation(system):
+    db, tower, store, clock, _ = system
+    plane(store, 'S1', parked=True)
+    tower.park_aircraft('S1', 'JFK')
+    assert tower.request_runway('depart-S1', 'S1', 'JFK', 'departure')['outcome'] == 'cleared'
+    plane(store, 'WAIT')
+    clock.now += 1
+    update(store, 'S1', status='Departing', altitude=500)
+    tower.evaluate_separation()
+    alert, = messages(db, Team.COMMAND, 'unsafe_separation')
+
+    tower.complete_request('depart-S1')
+    tower.evaluate_separation()
+    tower.evaluate_separation()
+    ended, = messages(db, Team.COMMAND, 'unsafe_separation_ended')
+    assert ended.metadata['conflict_id'] == alert.metadata['conflict_id']
+    assert ended.metadata['active'] is False
+    assert not messages(db, Team.COMMAND, 'unsafe_separation_resolved')
+    assert tower.get_decision('depart-S1')['outcome'] == 'cleared'

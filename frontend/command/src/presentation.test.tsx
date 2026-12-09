@@ -48,3 +48,17 @@ it('shows actual correction coordinates and an authoritative queue move', () => 
       previous_queue_position:3, new_queue_position:2, positions_advanced:1 } });
   expect(move.description).toContain('B moved from position 3 → 2');
 });
+
+it('keeps periodic Radar reports individually accessible without grouping other events', () => {
+  const report: Event = {...event, id:1, sender:'radar', recipient:'tower', message_type:'conflict',
+    content:'Fuel report', metadata:{event_id:'conflict-ABC456-low_fuel-12345678', aircraft_id:'ABC456', reason:'low_fuel'}};
+  render(<EventLog events={[report, event, {...report, id:5, sent_at:'2026-11-05T19:40:03'},
+    {...report, id:6, metadata:{event_id:'different', aircraft_id:'DEF', reason:'low_fuel'}}]}/>);
+  expect(screen.getByText('4 EVENTS')).toBeInTheDocument();
+  const summary = screen.getByText('1 earlier report for this conflict');
+  const details = summary.closest('details');
+  expect(details?.querySelectorAll('article')).toHaveLength(1);
+  expect(screen.getAllByText(/Ref 12345678/)).toHaveLength(2);
+  expect(screen.getByText('ABC456 completed landing on R1')).toBeInTheDocument();
+  expect(screen.queryByText(/Conflict · conflict/)).not.toBeInTheDocument();
+});

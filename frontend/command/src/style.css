@@ -28,3 +28,5 @@
 .heading-alert-clear { width: 100%; min-height: 58px; display: flex; align-items: center; justify-content: center; border: 1px solid #41414a; border-radius: 8px; background: #202027; color: #a8a8b3; font-size: 13px; letter-spacing: .2px; }
 @media(max-width:1050px) { .map-panel-heading { flex-wrap: wrap; } .heading-alert-slot { order: 3; width: 100%; min-width: 100%; } .heading-alert,.heading-alert-item,.heading-alert-clear { min-height: 64px; } }
 @media(max-width:650px) { .heading-alert-item { grid-template-columns: 1fr; } }
+
+.runway, .queue li { min-width: 0; overflow-wrap: anywhere; }

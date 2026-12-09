@@ -44,6 +44,9 @@ class TowerR2Service(OccupancyTowerService):
         """Unix timestamp of the earliest eligible completion for an R2 assignment."""
         return self._requests.release_deadline(request_id)
 
+    def pending_release_deadlines(self):
+        return self._requests.pending_release_deadlines()
+
     def _matches_completion(self, decision):
         aircraft = self._aircraft.get(decision['aircraft_id'])
         if aircraft is None:
@@ -178,13 +181,24 @@ class TowerR2Service(OccupancyTowerService):
         """REQ-TWR-011: evaluate Radar tracks and publish state transitions."""
         with self._db.transaction():
             now = self._clock()
-            aircraft = sorted((state for state in self._aircraft.list()
-                               if current_airborne(state, now, self._max_track_age)),
+            completed = self._requests.completed_departures()
+            tracks = self._aircraft.list()
+            # Radar may retain historical departing tracks or remove them after
+            # completion. A currently active track with a reused ID stays eligible.
+            departed = completed - {state.id for state in tracks if state.status != 'Departing'}
+            aircraft = sorted((state for state in tracks if state.id not in departed
+                               and current_airborne(state, now, self._max_track_age)),
                               key=lambda state: state.id)
             by_id = {state.id: state for state in aircraft}
             pending = {}
             for row in self._db.list_shared_state(category='tower_r2_separation'):
                 previous = row['payload']
+                if previous['active'] and departed.intersection(previous['aircraft_ids']):
+                    previous['active'] = False
+                    self._db.upsert_shared_state(row['key'], previous, category='tower_r2_separation')
+                    send_r2_message(self._db, Team.COMMAND, 'unsafe_separation_ended',
+                                    'Unsafe separation alert ended: aircraft departed',
+                                    {key: previous[key] for key in ('conflict_id', 'aircraft_ids', 'severity', 'active')})
                 order = previous.get('instruction')
                 if order and order['aircraft_id'] in by_id:
                     moving = by_id[order['aircraft_id']]

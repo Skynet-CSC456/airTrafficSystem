@@ -30,31 +30,33 @@ export function CommandAlerts({ events, compact = false, acknowledgedAlerts }: {
     }
   }, [compact]);
 
-  const resolved = new Map<string, string>();
+  const closed = new Map<string, { time: string; ended: boolean }>();
   const alerts = new Map<string, { event: Event; severity: number; detail: string }>();
   for (const event of events) {
     const data = event.metadata;
     if (!data || event.sender !== 'tower' || event.recipient !== 'command' || event.status !== 'received') continue;
     const separation = 'conflict_id' in data;
     if (separation) {
-      if (event.message_type !== 'unsafe_separation' && event.message_type !== 'unsafe_separation_resolved') continue;
+      if (event.message_type !== 'unsafe_separation' && event.message_type !== 'unsafe_separation_resolved' &&
+          event.message_type !== 'unsafe_separation_ended') continue;
     } else if (!('event_id' in data) ||
       (event.message_type !== 'conflict' && event.message_type !== 'conflict_resolved')) continue;
     if (!separation && !('event_id' in data)) continue;
     const id = separation ? data.conflict_id : data.event_id;
-    if (event.message_type.endsWith('_resolved')) {
-      if (!resolved.has(id)) resolved.set(id, event.sent_at);
+    const ended = event.message_type === 'unsafe_separation_ended';
+    if (ended || event.message_type.endsWith('_resolved')) {
+      if (!closed.has(id)) closed.set(id, { time: event.sent_at, ended });
     } else if (!alerts.has(id)) {
       const detail = separation ? data.aircraft_ids?.join(' and ') ?? '' : `${data.aircraft_id} · ${data.reason.replaceAll('_', ' ')}`;
       alerts.set(id, {event, severity: separation ? 1 : 2, detail});
     }
   }
   const rows = [...alerts].sort(([a, x], [b, y]) =>
-    Number(resolved.has(a)) - Number(resolved.has(b)) || x.severity - y.severity || y.event.id - x.event.id
+    Number(closed.has(a)) - Number(closed.has(b)) || x.severity - y.severity || y.event.id - x.event.id
   );
 
   const shouldPlay = !compact && soundEnabled &&
-    rows.some(([id]) => !resolved.has(id) && !acknowledged.has(id));
+    rows.some(([id]) => !closed.has(id) && !acknowledged.has(id));
 
   useEffect(() => {
     if (compact) return;
@@ -68,7 +70,7 @@ export function CommandAlerts({ events, compact = false, acknowledgedAlerts }: {
     };
   }, [compact, shouldPlay]);
   if (compact) {
-    const activeRows = rows.filter(([id]) => !resolved.has(id));
+    const activeRows = rows.filter(([id]) => !closed.has(id));
     return <div className="heading-alert" aria-live="polite">
       {activeRows.length === 0
         ? <span className="heading-alert-clear">No active alerts</span>
@@ -90,15 +92,15 @@ export function CommandAlerts({ events, compact = false, acknowledgedAlerts }: {
     </div>
     {!rows.length && <p className="empty">No Tower alerts received.</p>}
     <ul className="command-alert-list" aria-live="polite">{rows.map(([id, alert]) => <li key={id}
-      className={`command-alert severity-${alert.severity}${resolved.has(id) ? ' resolved' : ''}`}>
+      className={`command-alert severity-${alert.severity}${closed.has(id) ? ' resolved' : ''}`}>
       <div className="panel-heading">
         <strong>Severity {alert.severity} · {alert.severity === 1 ? 'Unsafe separation' : 'Conflict'}</strong>
-        <span className="tag">{resolved.has(id) ? 'Resolved' : 'Active'}</span>
+        <span className="tag">{closed.get(id)?.ended ? 'Ended' : closed.has(id) ? 'Resolved' : 'Active'}</span>
       </div>
       <p>{alert.detail}</p>
       <small title={id}>{alert.event.sent_at} · Ref {id.slice(0, 8)}</small>
-      {resolved.has(id) && <p>Resolved {resolved.get(id)}</p>}
-      <button className="secondary" type="button" disabled={acknowledged.has(id) || resolved.has(id)}
+      {closed.has(id) && <p>{closed.get(id)?.ended ? 'Aircraft departed · ' : 'Resolved '}{closed.get(id)?.time}</p>}
+      <button className="secondary" type="button" disabled={acknowledged.has(id) || closed.has(id)}
         onClick={() => {
           setAcknowledged(previous => new Set(previous).add(id));
           void api.acknowledgeAlert(id).catch(() => setAcknowledged(previous => {

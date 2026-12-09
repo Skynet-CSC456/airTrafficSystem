@@ -14,7 +14,7 @@ export function AirportMap({ airport, aircraft, positions = {}, now = Date.now()
     for (const aircraftState of aircraft) {
       const previous = previousPositions.current[aircraftState.id];
       const current = { latitude: aircraftState.latitude, longitude: aircraftState.longitude };
-      if (previous && aircraftState.status !== 'Parked'
+      if (previous && (aircraftState.status === 'Airborne' || aircraftState.status === 'Landing')
           && (previous.latitude !== current.latitude || previous.longitude !== current.longitude)) {
         next[aircraftState.id] = { from: previous, to: current, startedAt: Date.now(), duration: 12000 };
       }
@@ -38,7 +38,12 @@ export function AirportMap({ airport, aircraft, positions = {}, now = Date.now()
   const ordered = [...airport.runways].sort((a, b) => naturalOrder(a.id, b.id));
   const visible = aircraft.filter(a => showOnMap(a,now)).sort((a,b)=>a.id.localeCompare(b.id));
   const markers = visible.map(a => {
-    const position=positions[a.id] || correctionPositions[a.id] || a;
+    // A correction overlay belongs to its Radar observation. A lifecycle update
+    // can persist a different position while the old overlay still exists.
+    const correction = separationAnimations[a.id];
+    const useCorrection = (a.status === 'Airborne' || a.status === 'Landing') &&
+      correction?.to.latitude === a.latitude && correction.to.longitude === a.longitude;
+    const position=positions[a.id] || (useCorrection ? correctionPositions[a.id] : a);
     const peers=visible.filter(other=>other.status!=='Parked' && other.latitude===a.latitude && other.longitude===a.longitude);
     const rank=Math.max(0,peers.findIndex(other=>other.id===a.id));
     return {a,id:a.id,x:Math.max(18,Math.min(982,x(position.longitude)+(positions[a.id]?0:(rank%4)*14))),
@@ -60,7 +65,7 @@ export function AirportMap({ airport, aircraft, positions = {}, now = Date.now()
       })}
       {markers.map(({a,x:px,y:py}) => {
         const label=labels[a.id];
-        return <g key={a.id} data-aircraft={a.id} transform={`translate(${px},${py})`}><title>{a.id}: {a.classification}; {a.altitude} m; authoritative {a.latitude}, {a.longitude}</title><circle r="13" fill="none" stroke={a.classification === 'outside' ? '#ef4853' : 'transparent'} strokeWidth="1.5"/><use href="#plane" fill="white" stroke="#111" strokeWidth="1" transform={a.status === 'Landing' && positions[a.id] ? 'scale(.65) rotate(180)' : 'scale(.65)'}/><text x="0" textAnchor="middle" y={label.y+13/zoom-py} style={{fontSize:12/zoom}} textLength={label.width-6/zoom} lengthAdjust="spacingAndGlyphs" className="aircraft-label">{a.id}</text></g>;
+        return <g key={a.id} data-aircraft={a.id} transform={`translate(${px},${py})`}><title>{a.id}: {a.classification}; {a.altitude} m; authoritative {a.latitude}, {a.longitude}</title><circle r="13" fill="none" stroke={a.classification === 'outside' ? '#ef4853' : 'transparent'} strokeWidth="1.5"/><use href="#plane" fill="white" stroke="#111" strokeWidth="1" transform={a.status === 'Landing' && positions[a.id] ? 'scale(.65) rotate(180)' : 'scale(.65)'}/><text x="0" textAnchor="middle" y={label.y+13/zoom-py} style={{fontSize:12/zoom}} textLength={label.width-6/zoom} lengthAdjust="spacingAndGlyphs" className="aircraft-label">{a.id.length > 18 ? a.id.slice(0, 17) + '…' : a.id}</text></g>;
       })}
     </svg><p className="muted">Airport location: {Math.abs(airport.latitude).toFixed(4)}° {airport.latitude >= 0 ? 'N' : 'S'}, {Math.abs(airport.longitude).toFixed(4)}° {airport.longitude >= 0 ? 'E' : 'W'}</p>
   </section>;

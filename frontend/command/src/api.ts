@@ -6,7 +6,7 @@ export interface Point { latitude: number; longitude: number; }
 export interface Flight { request_id: string; aircraft_id: string; operation: Operation; runway_id: string; segment_weights?: number[]; completed_at?: number; started_at: number; paused_at?: number; duration: number; phase: 'running' | 'failed' | 'completed'; error: string | null; points: Point[]; }
 export interface Occupancy { aircraft_id: string; runway_id: string; phase: 'parked' | 'departing'; }
 export interface Aircraft extends AircraftInput { timestamp: string; classification: 'inside' | 'outside'; departure_completed_at?: number | null; occupancy?: Occupancy | null; flight?: Flight | null; tower_decision: Decision | null; radar_clearance: Decision | null; }
-export interface Runway { stationary?: Occupancy; points?: Point[]; id: string; runway_id: string; available: boolean; open: boolean; mode: string; request_id: string | null; aircraft_id: string | null; }
+export interface Runway { release_eligible_at?: number | null; stationary?: Occupancy; points?: Point[]; id: string; runway_id: string; available: boolean; open: boolean; mode: string; request_id: string | null; aircraft_id: string | null; }
 export interface Bounds { north: number; south: number; east: number; west: number; }
 export interface Airport { airport_id: string; name: string; latitude: number; longitude: number; runways: Runway[]; geometry: Bounds & { rule: string; viewport: Bounds }; }
 export interface RunwayRequest { schema_version: number; request_id: string; aircraft_id: string; airport_id: string; operation: Operation; timestamp: string; runway_id?: string; }

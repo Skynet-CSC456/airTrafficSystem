@@ -61,7 +61,7 @@ def test_demo_delays_both_conflict_types_without_blocking_normal_instructions(tm
                    if event['recipient'] == 'radar' and 'radar_ready_at' in (event['metadata'] or {})}
         assert set(delayed) == {'change_position', 'conflict_priority_applied'}
         due = min(event['metadata']['radar_ready_at'] for event in delayed.values())
-        assert due - time() > 6
+        assert 3.5 < due - time() <= 5
         assert not events(pending, 'unsafe_separation_resolved') and not events(pending, 'conflict_resolved')
         separation = events(pending, 'unsafe_separation')[0]['metadata']
         assert request(f"alerts/{separation['conflict_id']}/acknowledge", {})['acknowledged_alerts'] == [
@@ -77,7 +77,7 @@ def test_demo_delays_both_conflict_types_without_blocking_normal_instructions(tm
         assert time() < due
 
         complete = eventually(lambda s: len(events(s, 'unsafe_separation_resolved')) == 2
-                               and len(events(s, 'conflict_resolved')) == 2, timeout=11)
+                               and len(events(s, 'conflict_resolved')) == 2, timeout=8)
         assert all(worker['healthy'] for worker in complete['workers'].values())
         assert [event['metadata']['aircraft_ids'] for event in events(complete, 'unsafe_separation_resolved')] == [
             ['A', 'B'], ['X', 'Y']

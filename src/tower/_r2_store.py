@@ -55,6 +55,17 @@ class R2RequestStore(RequestStore):
         self._connection.execute('UPDATE tower_r2_release SET completion_reported=1 WHERE request_id=?',
                                  (request_id,))
 
+    def completed_departures(self):
+        return {row[0] for row in self._connection.execute("""SELECT r.aircraft_id
+            FROM tower_requests AS r LEFT JOIN tower_r2_release AS t USING (request_id)
+            WHERE r.operation='departure' AND (r.outcome='completed'
+                OR (r.outcome='cleared' AND t.completion_reported=1))""")}
+
+    def pending_release_deadlines(self):
+        return dict(self._connection.execute("""SELECT r.request_id, t.eligible_at
+            FROM tower_r2_release AS t JOIN tower_requests AS r USING (request_id)
+            WHERE r.operation='departure' AND r.outcome='cleared' AND t.completion_reported=1"""))
+
     def releasable(self, now):
         return self._connection.execute("""SELECT r.request_id FROM tower_r2_release AS t
             JOIN tower_requests AS r USING (request_id)

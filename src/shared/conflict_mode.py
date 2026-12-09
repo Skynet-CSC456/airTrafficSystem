@@ -1,7 +1,7 @@
 """Shared setting for the demonstration-only Radar processing delay."""
 
 MODE_KEY = 'demo:conflict-mode'
-DEMO_DELAY_SECONDS = 8
+DEMO_DELAY_SECONDS = 5
 
 
 def conflict_mode(db):

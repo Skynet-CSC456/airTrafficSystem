@@ -10,6 +10,7 @@ from src.integration.lifecycle import Lifecycle, validate_creation, runway_path
 from src.db import create_database, Team
 from src.radar.aircraft import AircraftState, AircraftStore
 from src.radar.position_update import update_aircraft_position
+from src.tower.r2 import TowerR2Service
 from src.tower.occupancy import OccupancyTowerService as TowerService
 from src.shared.transactions import atomic_radar
 from src.integration.demo_reset import DEFAULT_RESET_ROOT, initialize_demo, generation, reset_demo, assert_safe_path
@@ -261,10 +262,12 @@ class Application:
                 airport['runways'].sort(key=lambda r:natural_key(r['id']))
                 occupancy = tower.occupancy(airport_id=AIRPORT_ID)
                 owners = {r['runway_id']:r for r in occupancy}
+                release_deadlines = tower.pending_release_deadlines() if isinstance(tower, TowerR2Service) else {}
                 for runway in airport['runways']:
                     if runway['id'] in owners:
                         runway['stationary'] = owners[runway['id']]
                         runway['aircraft_id'] = owners[runway['id']]['aircraft_id']
+                    runway['release_eligible_at'] = release_deadlines.get(runway['request_id'])
                     runway['points'] = runway_path(db,airport,runway['id'])
                 flights = {r['payload']['request_id']:r['payload'] for r in db.list_shared_state(category='flight')}
                 hold = db.get_shared_state('demo:hold')
@@ -303,7 +306,8 @@ class Application:
                         'alert_events':sorted((event for event in messages if event['sender']=='tower'
                             and event['recipient']=='command' and event['status']=='received'
                             and event['message_type'] in ('conflict','conflict_resolved',
-                                                          'unsafe_separation','unsafe_separation_resolved')),
+                                                          'unsafe_separation','unsafe_separation_resolved',
+                                                          'unsafe_separation_ended')),
                             key=lambda event:event['id']),
                         'hold_operations':hold['payload']['enabled'] if hold else False,
                         'system_status':command['system_status'],
