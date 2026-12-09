@@ -9,7 +9,10 @@ export function CommandAlerts({ events, compact = false, acknowledgedAlerts }: {
 
   useEffect(() => {
     if (compact) return;
-    const unlock = () => setSoundEnabled(true);
+    const unlock = (event: globalThis.Event) => {
+      if (event.target instanceof Element && event.target.closest('.alert-sound-toggle')) return;
+      setSoundEnabled(true);
+    };
     window.addEventListener('pointerdown', unlock, { once: true });
     window.addEventListener('keydown', unlock, { once: true });
     return () => {
@@ -33,6 +36,10 @@ export function CommandAlerts({ events, compact = false, acknowledgedAlerts }: {
     const data = event.metadata;
     if (!data || event.sender !== 'tower' || event.recipient !== 'command' || event.status !== 'received') continue;
     const separation = 'conflict_id' in data;
+    if (separation) {
+      if (event.message_type !== 'unsafe_separation' && event.message_type !== 'unsafe_separation_resolved') continue;
+    } else if (!('event_id' in data) ||
+      (event.message_type !== 'conflict' && event.message_type !== 'conflict_resolved')) continue;
     if (!separation && !('event_id' in data)) continue;
     const id = separation ? data.conflict_id : data.event_id;
     if (event.message_type.endsWith('_resolved')) {
@@ -46,18 +53,20 @@ export function CommandAlerts({ events, compact = false, acknowledgedAlerts }: {
     Number(resolved.has(a)) - Number(resolved.has(b)) || x.severity - y.severity || y.event.id - x.event.id
   );
 
+  const shouldPlay = !compact && soundEnabled &&
+    rows.some(([id]) => !resolved.has(id) && !acknowledged.has(id));
+
   useEffect(() => {
     if (compact) return;
     const audio = audioRef.current;
     if (!audio) return;
-    const hasActiveUnacknowledged = rows.some(([id]) => !resolved.has(id) && !acknowledged.has(id));
-    if (soundEnabled && hasActiveUnacknowledged) {
-      void audio.play().catch(() => undefined);
-    } else {
+    if (!shouldPlay) return;
+    void audio.play().catch(() => undefined);
+    return () => {
       audio.pause();
       audio.currentTime = 0;
-    }
-  }, [compact, soundEnabled, acknowledged, rows, resolved]);
+    };
+  }, [compact, shouldPlay]);
   if (compact) {
     const activeRows = rows.filter(([id]) => !resolved.has(id));
     return <div className="heading-alert" aria-live="polite">

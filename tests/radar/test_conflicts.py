@@ -147,6 +147,10 @@ def test_low_fuel_moves_three_places_and_command_is_told(db, tower):
     tower.cycle()
     assert tower.queue() == ['AC4', 'AC1', 'AC2', 'AC3']
     assert [m.message_type for m in tower.messages_to(Team.COMMAND, 'conflict')] == ['conflict']
+    assert tower.messages_to(Team.COMMAND, 'conflict_resolved') == []
+    assert process_conflict_resolutions(db) == [('AC4', 'low_fuel')]
+    assert tower.messages_to(Team.COMMAND, 'conflict_resolved') == []
+    tower.cycle()
     assert len(tower.messages_to(Team.COMMAND, 'conflict_resolved')) == 1
 
 

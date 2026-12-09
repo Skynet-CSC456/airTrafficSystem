@@ -98,9 +98,9 @@ def test_priorities_apply_to_actual_fifo_and_do_not_stack(system):
         run_cycle(restarted, service)
         assert queue(service) == list('AEDBC')
     data = messages(db, Team.COMMAND, 'conflict', 'conflict_resolved')
-    assert [message.metadata['event_id'] for message in data] == ['D2', 'D2', 'D4', 'D4', 'EF', 'EF']
+    assert [message.metadata['event_id'] for message in data] == ['D2', 'D4', 'EF', 'E-lower', 'D4-repeat']
     assert all(message.metadata['severity'] == 2 for message in data)
-    assert [message.metadata['event_id'] for message in messages(db, Team.RADAR, 'conflict_resolved')].count('D4') == 1
+    assert [message.metadata['event_id'] for message in messages(db, Team.RADAR, 'conflict_priority_applied')].count('D4') == 1
 
 
 def test_assignment_deadline_survives_restart_and_gates_actual_promotion(system):
@@ -244,7 +244,7 @@ def test_concurrent_workers_dedupe_one_event_and_roll_back_failed_delivery(syste
     original = db.send_message
 
     def fail(sender, recipient, content, **kwargs):
-        if kwargs.get('message_type') == 'conflict_resolved':
+        if kwargs.get('message_type') == 'conflict_priority_applied':
             raise RuntimeError('Simulated write failure')
         return original(sender, recipient, content, **kwargs)
 
@@ -279,7 +279,7 @@ def test_repeated_one_second_signals_do_not_stack_across_restart(system):
         with closing(create_database(path)) as restarted:
             run_cycle(restarted, TowerR2Service(restarted, clock=lambda: clock.now))
     assert queue(tower) == list('EBCD')
-    assert len(messages(db, Team.COMMAND, 'conflict')) == 1
+    assert len(messages(db, Team.COMMAND, 'conflict')) == 3
     assert not messages(db, Team.RADAR, 'tower_r2_rejected')
 
 

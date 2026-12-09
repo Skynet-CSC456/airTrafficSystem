@@ -96,19 +96,35 @@ class TowerR2Service(OccupancyTowerService):
         previous = self._requests.advance_for(event['request_id'])
         response = {key: event[key] for key in ('event_id', 'request_id', 'aircraft_id', 'reason', 'timestamp')}
         change = advance - previous
+        self._db.upsert_shared_state('tower_r2_conflict:' + event['event_id'],
+                                     {**response, 'active': True}, category='tower_r2_conflict')
+        send_r2_message(self._db, Team.COMMAND, 'conflict', 'Conflict', {**response, 'severity': 2})
         if change > 0:
             request_ids = [row['request_id'] for row in self._requests.queued_rows(decision['airport_id'])]
             order = advance_in_queue(request_ids, event['request_id'], change)
-            send_r2_message(self._db, Team.COMMAND, 'conflict', 'Conflict', {**response, 'severity': 2})
             self._requests.save_order(order, event['request_id'], advance)
             self._promote(decision['airport_id'])
+        send_r2_message(self._db, Team.RADAR, 'conflict_priority_applied', 'Conflict priority applied', response)
+
+    def _confirm_priority(self, event):
+        key = 'tower_r2_conflict:' + event['event_id']
+        row = self._db.get_shared_state(key)
+        fields = ('event_id', 'request_id', 'aircraft_id', 'reason')
+        if row is None or any(row['payload'][field] != event[field] for field in fields):
+            raise ValueError('Radar confirmation does not match a Tower priority action')
+        pending = row['payload']
+        if pending['active']:
+            self._db.upsert_shared_state(key, {**pending, 'active': False}, category='tower_r2_conflict')
             send_r2_message(self._db, Team.COMMAND, 'conflict_resolved', 'Conflict Resolved',
-                            {**response, 'severity': 2})
-        send_r2_message(self._db, Team.RADAR, 'conflict_resolved', 'Conflict Resolved', response)
+                            {**{field: event[field] for field in fields},
+                             'timestamp': event['timestamp'], 'severity': 2})
 
     def apply_event(self, event):
         """Apply a decoded event once, even across different SQLite message IDs."""
         with self._db.transaction():
+            if event['type'] == 'conflict_resolved':
+                self._confirm_priority(event)
+                return
             if not self._requests.record_event(event):
                 return
             if event['type'] == 'separation_correction_rejected':

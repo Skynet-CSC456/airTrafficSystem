@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 
 from src.db import Team
 
-R2_INPUT_TYPES = ('conflict', 'operation_finished', 'unsafe_separation_resolved',
+R2_INPUT_TYPES = ('conflict', 'conflict_resolved', 'operation_finished', 'unsafe_separation_resolved',
                   'separation_correction_rejected')
 
 
@@ -46,6 +46,7 @@ def parse_r2_event(message):
     common = ('event_id', 'timestamp', 'schema_version')
     fields = {
         'conflict': ('request_id', 'aircraft_id', 'reason', 'emergency'),
+        'conflict_resolved': ('request_id', 'aircraft_id', 'reason'),
         'operation_finished': ('request_id', 'aircraft_id', 'operation'),
         'unsafe_separation_resolved': ('conflict_id',),
         'separation_correction_rejected': ('conflict_id', 'correction_id'),
