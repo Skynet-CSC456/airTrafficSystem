@@ -3,6 +3,7 @@
 from datetime import datetime, timezone
 
 from src.db import Team
+from src.shared.conflict_mode import DEMO_DELAY_SECONDS, conflict_mode
 
 R2_INPUT_TYPES = ('conflict', 'conflict_resolved', 'operation_finished', 'unsafe_separation_resolved',
                   'separation_correction_rejected')
@@ -64,5 +65,8 @@ def parse_r2_event(message):
 
 
 def send_r2_message(db, recipient, message_type, content, payload):
+    if (recipient == Team.RADAR and message_type in ('change_position', 'conflict_priority_applied')
+            and conflict_mode(db) == 'demo'):
+        payload = {**payload, 'radar_ready_at': datetime.now(timezone.utc).timestamp() + DEMO_DELAY_SECONDS}
     return db.send_message(Team.TOWER, recipient, content, message_type=message_type,
                            metadata={'schema_version': 1, **payload})

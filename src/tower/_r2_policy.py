@@ -2,15 +2,10 @@
 
 from dataclasses import replace
 from datetime import datetime, timezone
+from math import isclose
 
 DELAY_ADVANCES = {'delay_2h': 1, 'delay_4h': 2, 'low_fuel': 3}
 SEPARATION_DEGREES = 0.1
-# Match the 13-unit Radar rings displayed in the SVG map. Two ring edges touch
-# when their projected center distance is 26 viewBox units.
-RING_RADIUS_VIEWBOX = 13
-RING_DIAMETER_VIEWBOX = RING_RADIUS_VIEWBOX * 2
-VIEWPORT_WIDTH_VIEWBOX = 1000
-VIEWPORT_HEIGHT_VIEWBOX = 600
 RUNWAY_DELAY_SECONDS = 30
 
 
@@ -32,17 +27,12 @@ def separation(left, right):
 
 
 def unsafe_separation(left, right):
-    """Unsafe only when the two displayed 13-unit red rings touch or overlap."""
-    from src.shared.geometry import GEOMETRY
-
-    viewport = GEOMETRY['viewport']
-    latitude_delta = abs(left.latitude - right.latitude)
-    longitude_delta = abs(left.longitude - right.longitude)
-    longitude_delta = min(longitude_delta, 360 - longitude_delta)
-    longitude_x = longitude_delta / (viewport['east'] - viewport['west']) * VIEWPORT_WIDTH_VIEWBOX
-    latitude_y = latitude_delta / (viewport['north'] - viewport['south']) * VIEWPORT_HEIGHT_VIEWBOX
-    projected_distance = (longitude_x * longitude_x + latitude_y * latitude_y) ** 0.5
-    return projected_distance <= RING_DIAMETER_VIEWBOX
+    """Both axes must be below the threshold for separation to be unsafe."""
+    distance = max(separation(left, right))
+    # Float subtraction and antimeridian wrapping can round an exact boundary down.
+    return distance < SEPARATION_DEGREES and not isclose(
+        distance, SEPARATION_DEGREES, rel_tol=0, abs_tol=1e-13
+    )
 
 
 def current_airborne(aircraft, now, max_track_age_seconds):

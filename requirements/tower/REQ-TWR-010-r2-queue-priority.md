@@ -21,3 +21,9 @@ the movement per reason but leave escalation and ties open. Other requests keep
 relative order. Allocation still validates compatibility and ownership.
 
 Implementation: `src/tower/r2.py`. Tests: `tests/tower/test_r2.py`.
+
+Normal Mode is the default. Command's Demo Mode sets an eight-second Radar
+processing deadline on new priority confirmations and separation instructions.
+A mode change affects only new instructions. Queue advancement and runway hold
+timing are independent of this setting. Reset Demo clears deferred work and
+returns to Normal Mode.

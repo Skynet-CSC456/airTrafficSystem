@@ -135,12 +135,12 @@ def process_conflict_resolutions(db: MessageDatabase, *, now: datetime | None = 
     ``tower_r2_rejected`` for one of a conflict's messages marks it rejected.
     Returns the (aircraft_id, reason) pairs newly resolved or rejected in Radar's tracking state.
     """
-    now = now or datetime.now(timezone.utc)
     with db.transaction():
+        now = now or datetime.now(timezone.utc)
         records = {row["key"]: row["payload"] for row in db.list_shared_state(category=CONFLICT_CATEGORY)}
         changed = []
         for _, message_type, metadata in unprocessed_tower_messages(
-                db, REPLIES_PROCESSED_KEY, (PRIORITY_APPLIED_TYPE, RESOLVED_TYPE, REJECTED_TYPE)
+                db, REPLIES_PROCESSED_KEY, (PRIORITY_APPLIED_TYPE, RESOLVED_TYPE, REJECTED_TYPE), now=now
         ):
             if message_type == PRIORITY_APPLIED_TYPE:
                 fields = ('event_id', 'request_id', 'aircraft_id', 'reason')

@@ -98,7 +98,7 @@ export function CommandAlerts({ events, compact = false, acknowledgedAlerts }: {
       <p>{alert.detail}</p>
       <small title={id}>{alert.event.sent_at} · Ref {id.slice(0, 8)}</small>
       {resolved.has(id) && <p>Resolved {resolved.get(id)}</p>}
-      <button className="secondary" type="button" disabled={acknowledged.has(id)}
+      <button className="secondary" type="button" disabled={acknowledged.has(id) || resolved.has(id)}
         onClick={() => {
           setAcknowledged(previous => new Set(previous).add(id));
           void api.acknowledgeAlert(id).catch(() => setAcknowledged(previous => {

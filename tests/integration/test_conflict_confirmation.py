@@ -7,7 +7,7 @@ from src.db import Team, create_database
 from src.integration.application import Application
 from src.integration.consumers import consume
 from src.integration.runtime import Runtime
-from src.radar.conflicts import send_conflict_signals
+from src.radar.conflicts import process_conflict_resolutions, send_conflict_signals
 from src.shared.geometry import LATITUDE, LONGITUDE
 from src.tower.r2 import TowerR2Service
 from src.tower.r2_worker import run_cycle
@@ -23,10 +23,6 @@ def test_severity_two_waits_for_matching_radar_confirmation(tmp_path):
     for index, name in enumerate('ABCDEF'):
         app.create_aircraft(dict(id=name, latitude=10 + index, longitude=20,
                                  altitude=500, status='Landing'))
-    for name, offset in [('X', 0), ('Y', 0.0001)]:
-        app.create_aircraft(dict(id=name, latitude=30 + offset, longitude=40,
-                                 altitude=500, status='Airborne'))
-
     def command_events():
         consume(db, Team.COMMAND)
         return app.snapshot()['alert_events']
@@ -38,6 +34,9 @@ def test_severity_two_waits_for_matching_radar_confirmation(tmp_path):
         runtime._tower_cycle(db)
         runtime._radar_cycle(db)  # Project the actual Tower queue into Radar.
         assert queue() == list('ABCDEF')
+        for name, offset in [('X', 0), ('Y', 0.0001)]:
+            app.create_aircraft(dict(id=name, latitude=30 + offset, longitude=40,
+                                     altitude=500, status='Airborne'))
         app.update_aircraft('B', {'delay_hours': 2})
         app.update_aircraft('D', {'delay_hours': 4})
         app.update_aircraft('F', {'fuel_percent': 10})
@@ -63,10 +62,13 @@ def test_severity_two_waits_for_matching_radar_confirmation(tmp_path):
         db.send_message(Team.RADAR, Team.TOWER, 'Mismatched confirmation', message_type='conflict_resolved',
                         metadata={**{key: first[key] for key in ('event_id', 'request_id', 'reason')},
                                   'schema_version': 1, 'timestamp': now.isoformat(), 'aircraft_id': 'D'})
+        db.send_message(Team.RADAR, Team.TOWER, 'Stale confirmation', message_type='conflict_resolved',
+                        metadata={**{key: first[key] for key in ('event_id', 'request_id', 'aircraft_id', 'reason')},
+                                  'schema_version': 1, 'timestamp': (now - timedelta(seconds=1)).isoformat()})
         runtime._tower_cycle(db)
         assert command_events() == events
 
-        runtime._radar_cycle(db)
+        process_conflict_resolutions(db)
         assert command_events() == events  # Radar replied, but Tower has not consumed the replies.
         run_cycle(db, TowerR2Service(db), limit=1)
         first_resolution, = [event for event in command_events() if event['message_type'] == 'conflict_resolved']
@@ -79,10 +81,10 @@ def test_severity_two_waits_for_matching_radar_confirmation(tmp_path):
                 if event['message_type'] == 'conflict_resolved'} == {event['event_id'] for event in conflicts}
         assert len(final_events) == 7
         assert send_conflict_signals(db, now=now + timedelta(seconds=3)) == []
-        runtime._radar_cycle(db)
+        process_conflict_resolutions(db)
         db.send_message(Team.RADAR, Team.TOWER, 'Repeated confirmation', message_type='conflict_resolved',
                         metadata={**{key: first[key] for key in ('event_id', 'request_id', 'aircraft_id', 'reason')},
-                                  'schema_version': 1, 'timestamp': now.isoformat()})
+                                  'schema_version': 1, 'timestamp': datetime.now(timezone.utc).isoformat()})
         runtime._tower_cycle(db)
         assert command_events() == final_events
         assert queue() == list('BDFACE')

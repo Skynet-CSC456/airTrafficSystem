@@ -14,6 +14,7 @@ from src.tower.occupancy import OccupancyTowerService as TowerService
 from src.shared.transactions import atomic_radar
 from src.integration.demo_reset import DEFAULT_RESET_ROOT, initialize_demo, generation, reset_demo, assert_safe_path
 from src.command.dashboard import build_dashboard_snapshot
+from src.shared.conflict_mode import MODE_KEY, conflict_mode
 from src.shared.geometry import AIRPORT_ID, NAME, LATITUDE, LONGITUDE, GEOMETRY, classify, natural_key
 from src.integration.consumers import initialize_receipts
 
@@ -91,10 +92,16 @@ class Application:
                 payload = match['payload']
                 if not payload.get('active', False):
                     raise InputError('Alert is already resolved', 409)
-                timestamp = datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%S')
-                db.upsert_shared_state(match['key'], {**payload, 'acknowledged': True,
-                                       'acknowledged_at': timestamp}, category=match['category'])
+                db.upsert_shared_state('command_alert_ack:' + conflict_id, {'id': conflict_id},
+                                       category='command_alert_ack')
             return self.snapshot()
+
+    def set_conflict_mode(self, payload):
+        if payload.keys() != {'mode'} or payload['mode'] not in ('normal', 'demo'):
+            raise InputError('Conflict mode must be normal or demo')
+        with self.lock, closing(create_database(self.database)) as db:
+            db.upsert_shared_state(MODE_KEY, payload, category='demo_settings')
+        return {'mode': payload['mode']}
 
     def create_aircraft(self, payload):
         identifier(payload.get('id'), 'Aircraft ID')
@@ -290,11 +297,9 @@ class Application:
                 return {'generation':generation(db)['token'],'airport':{**airport,'name':NAME,'geometry':GEOMETRY},'aircraft':aircraft,
                         'requests':domain['requests'],'queue':tower.list_queue(AIRPORT_ID),
                         'events':sorted(messages,key=lambda m:m['id'])[-200:],
-                        'acknowledged_alerts':[row['payload'][field]
-                            for category, field in (('tower_r2_separation', 'conflict_id'),
-                                                    ('tower_r2_conflict', 'event_id'))
-                            for row in db.list_shared_state(category=category)
-                            if row['payload'].get('active') and row['payload'].get('acknowledged')],
+                        'conflict_mode':conflict_mode(db),
+                        'acknowledged_alerts':[row['payload']['id']
+                            for row in db.list_shared_state(category='command_alert_ack')],
                         'alert_events':sorted((event for event in messages if event['sender']=='tower'
                             and event['recipient']=='command' and event['status']=='received'
                             and event['message_type'] in ('conflict','conflict_resolved',

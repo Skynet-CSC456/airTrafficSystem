@@ -20,7 +20,11 @@ instructions with their correction ID. Tower allows at most two attempts per air
 observation in a pair. If neither aircraft can move safely or the retry limit
 is reached, the alert stays active and fresh observations can make it eligible
 again.
-Tower never writes aircraft coordinates. Only a safe Radar observation can
-clear a separation alert, including after a Radar acknowledgment.
+Tower issues corrections automatically and never writes aircraft coordinates.
+Operator acknowledgment only affects the Command notification. A matching
+Radar confirmation and a newer persisted track at the instructed position are
+required to clear an alert. Tower checks each affected pair independently
+against the current Radar tracks, so one move can resolve multiple alerts without
+sharing their conflict IDs. Each resolution carries the correcting instruction ID.
 
 Implementation: `src/tower/r2.py`. Tests: `tests/tower/test_r2.py`.
