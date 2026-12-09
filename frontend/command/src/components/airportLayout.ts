@@ -1,5 +1,5 @@
 /** Pure display geometry and ordering; never changes aircraft or Tower state. */
-import type { Bounds } from '../api';
+import type { Bounds, Runway } from '../api';
 export function naturalOrder(a: string, b: string) {
   return a.localeCompare(b, 'en', { numeric: true, sensitivity: 'base' }) || a.localeCompare(b, 'en');
 }
@@ -43,4 +43,9 @@ export function aircraftLabels(markers: { id: string; x: number; y: number }[], 
     result[marker.id]=box;placed.push(box);
   }
   return result;
+}
+
+export function runwayVisualState(runway: Runway) {
+  if (runway.available) return 'available';
+  return runway.release_eligible_at == null ? 'occupied' : 'clearing';
 }

@@ -30,3 +30,6 @@
 @media(max-width:650px) { .heading-alert-item { grid-template-columns: 1fr; } }
 
 .runway, .queue li { min-width: 0; overflow-wrap: anywhere; }
+
+.runway.clearing { border-color: #8c744e; background: #302a22; }
+.runway.clearing span { color: #d7bb83; }

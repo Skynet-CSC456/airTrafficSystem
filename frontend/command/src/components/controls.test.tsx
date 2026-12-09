@@ -164,13 +164,13 @@ it('drops an old correction overlay after landing and uses the runway position f
 it('counts down the reported release and follows the backend owner at the deadline', () => {
   const releasing = { ...airport.runways[0], release_eligible_at: 130 };
   const { rerender } = render(<RunwayPanel runways={[releasing]} now={109900} busy={false} execute={execute}/>);
-  expect(screen.getByText('Clearing')).toBeInTheDocument();
+  expect(screen.getByText('Clearing').closest('.runway')).toHaveClass('clearing');
   expect(screen.getByText('Release eligible in 21s')).toBeInTheDocument();
   rerender(<RunwayPanel runways={[releasing]} now={130001} busy={false} execute={execute}/>);
   expect(screen.getByText('Awaiting Tower release')).toBeInTheDocument();
   expect(screen.queryByText('Available')).not.toBeInTheDocument();
   rerender(<RunwayPanel runways={[{ ...releasing, aircraft_id:'NEXT', release_eligible_at:null }]} now={130001} busy={false} execute={execute}/>);
   expect(screen.getByText('Occupied')).toBeInTheDocument();
-  expect(screen.getByText('NEXT')).toBeInTheDocument();
+  expect(screen.getByText('NEXT').closest('.runway')).toHaveClass('occupied');
   expect(screen.queryByText('Clearing')).not.toBeInTheDocument();
 });
