@@ -72,3 +72,50 @@ def test_departure_release_promotes_arrival_without_separation_from_departed_tra
         refreshed = next(item for item in app.snapshot()['aircraft'] if item['id'] == 'WAIT')
         assert all(refreshed[axis] == runway()['points'][-1][axis] for axis in ('latitude', 'longitude'))
         assert AircraftStore(db).get('S1').status == 'Departing'
+
+
+def test_overlapping_landings_end_only_pairs_with_confirmed_grounded_tracks(tmp_path, monkeypatch):
+    monkeypatch.setattr(Lifecycle, 'duration', 0)
+    now = time()
+    app = Application(tmp_path / 'landings.sqlite', tower_factory=lambda db: TowerR2Service(db, clock=lambda: now))
+    runtime = Runtime(app, separation_r2=True)
+    for aircraft_id in ('A', 'B', 'C'):
+        app.create_aircraft(dict(id=aircraft_id, latitude=LATITUDE + .015, longitude=LONGITUDE,
+                                 altitude=500, status='Landing'))
+
+    with closing(create_database(app.database)) as db:
+        runtime._tower_cycle(db)
+        consume(db, Team.RADAR)  # Apply clearances before any separation correction.
+        consume(db, Team.COMMAND)
+        state = app.snapshot()
+        alerts = {tuple(event['metadata']['aircraft_ids']): event['metadata']['conflict_id']
+                  for event in state['alert_events']}
+        assert set(alerts) == {('A', 'B'), ('A', 'C'), ('B', 'C')}
+        assert len(set(alerts.values())) == 3
+        assert sum(event['message_type'] == 'change_position' for event in state['events']) > 0
+        plans = {name: app.begin(f'request-{name}') for name in ('A', 'B', 'C')}
+        assert len({plan['runway_id'] for plan in plans.values()}) == 3
+
+        for name, expected_pairs in (
+                ('A', {('A', 'B'), ('A', 'C')}),
+                ('B', set(alerts)),
+                ('C', set(alerts))):
+            # The integrated Radar completion writes Parked and commits Tower's
+            # completion report; the 30-second runway hold has not elapsed.
+            assert app.complete(f'request-{name}')['outcome'] == 'cleared'
+            assert AircraftStore(db).get(name).status == 'Parked'
+            runtime._tower_cycle(db)
+            consume(db, Team.COMMAND)
+            events = app.snapshot()['alert_events']
+            ended = [event['metadata'] for event in events if event['message_type'] == 'unsafe_separation_ended']
+            assert {tuple(item['aircraft_ids']) for item in ended} == expected_pairs
+            assert len(ended) == len(expected_pairs)
+            assert all(item['ended_reason'] == 'aircraft_landed' for item in ended)
+            assert all(item['conflict_id'] == alerts[tuple(item['aircraft_ids'])] for item in ended)
+            assert not any(event['message_type'] == 'unsafe_separation_resolved' for event in events)
+
+        runtime._radar_cycle(db)  # Late corrections are stale against the persisted parked tracks.
+        runtime._tower_cycle(db)
+        consume(db, Team.COMMAND)
+        assert app.snapshot()['alert_events'] == events
+        assert not db.receive_messages(Team.TOWER, sender=Team.RADAR, message_type='unsafe_separation_resolved')

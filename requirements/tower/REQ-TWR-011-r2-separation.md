@@ -27,7 +27,8 @@ required to clear an alert. Tower checks each affected pair independently
 against the current Radar tracks, so one move can resolve multiple alerts without
 sharing their conflict IDs. Each resolution carries the correcting instruction ID.
 A reported completed departure leaves active separation tracking even while
-Tower holds its runway. If it was part of an open alert, Tower ends that alert
-as a departure event and preserves its history without publishing a resolution.
+Tower holds its runway. A confirmed landing with a parked Radar track also removes the pair from
+active separation. Tower ends these alerts as lifecycle events and preserves
+their history without publishing a correction resolution.
 
 Implementation: `src/tower/r2.py`. Tests: `tests/tower/test_r2.py`.

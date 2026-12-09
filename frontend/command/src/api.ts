@@ -12,6 +12,7 @@ export interface Airport { airport_id: string; name: string; latitude: number; l
 export interface RunwayRequest { schema_version: number; request_id: string; aircraft_id: string; airport_id: string; operation: Operation; timestamp: string; runway_id?: string; }
 export interface SeparationEvent {
   conflict_id: string;
+  ended_reason?: 'aircraft_departed' | 'aircraft_landed';
   aircraft_ids?: string[];
   aircraft_id?: string;
   observed_position?: Point;

@@ -55,16 +55,21 @@ it('loops one sound until the last unacknowledged conflict resolves', () => {
   pause.mockRestore();
 });
 
-it('labels a departure-ended alert separately and keeps another conflict active', () => {
+it.each([
+  [undefined, 'Aircraft departed'],
+  ['aircraft_landed', 'Aircraft landed'],
+] as const)('labels a lifecycle-ended alert (%s) and keeps another conflict active', (reason, detail) => {
   const base = { sender:'tower', recipient:'command', status:'received', content:'', receipt:null,
     sent_at:'2026-12-03T20:00:00' };
   const alert: Event = {...base, id:1, message_type:'unsafe_separation',
     metadata:{conflict_id:'old', aircraft_ids:['S1','WAIT']}};
   const conflict: Event = {...base, id:2, message_type:'conflict',
     metadata:{event_id:'fuel', aircraft_id:'WAIT', reason:'low_fuel'}};
-  render(<CommandAlerts events={[alert, conflict, {...alert, id:3, message_type:'unsafe_separation_ended'}]}/>);
+  const ended: Event = {...alert, id:3, message_type:'unsafe_separation_ended',
+    metadata:{conflict_id:'old', aircraft_ids:['S1','WAIT'], ended_reason:reason}};
+  render(<CommandAlerts events={[alert, conflict, ended]}/>);
   expect(screen.getByText('Ended')).toBeInTheDocument();
-  expect(screen.getByText(/Aircraft departed/)).toBeInTheDocument();
+  expect(screen.getByText(new RegExp(detail))).toBeInTheDocument();
   expect(screen.getAllByText('Active', {exact:true})).toHaveLength(1);
   expect(screen.queryByText('Resolved', {exact:true})).not.toBeInTheDocument();
 });

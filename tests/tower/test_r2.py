@@ -400,3 +400,16 @@ def test_active_separation_alert_ends_on_departure_without_radar_confirmation(sy
     assert ended.metadata['active'] is False
     assert not messages(db, Team.COMMAND, 'unsafe_separation_resolved')
     assert tower.get_decision('depart-S1')['outcome'] == 'cleared'
+
+
+def test_parked_track_alone_does_not_end_an_existing_separation_alert(system):
+    db, tower, store, clock, _ = system
+    plane(store, 'A')
+    plane(store, 'B')
+    assert tower.request_runway('land-B', 'B', 'JFK', 'landing')['outcome'] == 'cleared'
+    tower.evaluate_separation()
+    assert len(messages(db, Team.COMMAND, 'unsafe_separation')) == 1
+    clock.now += 1
+    update(store, 'B', status='Parked', altitude=0)
+    tower.evaluate_separation()
+    assert not messages(db, Team.COMMAND, 'unsafe_separation_ended', 'unsafe_separation_resolved')

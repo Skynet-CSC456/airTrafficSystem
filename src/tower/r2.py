@@ -181,11 +181,13 @@ class TowerR2Service(OccupancyTowerService):
         """REQ-TWR-011: evaluate Radar tracks and publish state transitions."""
         with self._db.transaction():
             now = self._clock()
-            completed = self._requests.completed_departures()
+            completed = self._requests.confirmed_aircraft('departure')
             tracks = self._aircraft.list()
             # Radar may retain historical departing tracks or remove them after
             # completion. A currently active track with a reused ID stays eligible.
             departed = completed - {state.id for state in tracks if state.status != 'Departing'}
+            landed = self._requests.confirmed_aircraft('landing').intersection(
+                state.id for state in tracks if state.status == 'Parked' and state.altitude == 0)
             aircraft = sorted((state for state in tracks if state.id not in departed
                                and current_airborne(state, now, self._max_track_age)),
                               key=lambda state: state.id)
@@ -193,12 +195,15 @@ class TowerR2Service(OccupancyTowerService):
             pending = {}
             for row in self._db.list_shared_state(category='tower_r2_separation'):
                 previous = row['payload']
-                if previous['active'] and departed.intersection(previous['aircraft_ids']):
+                pair = previous['aircraft_ids']
+                if previous['active'] and (departed.intersection(pair) or landed.intersection(pair)):
                     previous['active'] = False
+                    reason = 'aircraft_departed' if departed.intersection(pair) else 'aircraft_landed'
                     self._db.upsert_shared_state(row['key'], previous, category='tower_r2_separation')
                     send_r2_message(self._db, Team.COMMAND, 'unsafe_separation_ended',
-                                    'Unsafe separation alert ended: aircraft departed',
-                                    {key: previous[key] for key in ('conflict_id', 'aircraft_ids', 'severity', 'active')})
+                                    'Unsafe separation alert ended: ' + reason.replace('_', ' '),
+                                    {**{key: previous[key] for key in ('conflict_id', 'aircraft_ids', 'severity', 'active')},
+                                     'ended_reason': reason})
                 order = previous.get('instruction')
                 if order and order['aircraft_id'] in by_id:
                     moving = by_id[order['aircraft_id']]

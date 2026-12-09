@@ -30,7 +30,7 @@ export function CommandAlerts({ events, compact = false, acknowledgedAlerts }: {
     }
   }, [compact]);
 
-  const closed = new Map<string, { time: string; ended: boolean }>();
+  const closed = new Map<string, { time: string; ended: boolean; detail: string }>();
   const alerts = new Map<string, { event: Event; severity: number; detail: string }>();
   for (const event of events) {
     const data = event.metadata;
@@ -45,7 +45,10 @@ export function CommandAlerts({ events, compact = false, acknowledgedAlerts }: {
     const id = separation ? data.conflict_id : data.event_id;
     const ended = event.message_type === 'unsafe_separation_ended';
     if (ended || event.message_type.endsWith('_resolved')) {
-      if (!closed.has(id)) closed.set(id, { time: event.sent_at, ended });
+      const detail = ended
+        ? (separation && data.ended_reason === 'aircraft_landed' ? 'Aircraft landed' : 'Aircraft departed') + ' · '
+        : 'Resolved ';
+      if (!closed.has(id)) closed.set(id, { time: event.sent_at, ended, detail });
     } else if (!alerts.has(id)) {
       const detail = separation ? data.aircraft_ids?.join(' and ') ?? '' : `${data.aircraft_id} · ${data.reason.replaceAll('_', ' ')}`;
       alerts.set(id, {event, severity: separation ? 1 : 2, detail});
@@ -99,7 +102,7 @@ export function CommandAlerts({ events, compact = false, acknowledgedAlerts }: {
       </div>
       <p>{alert.detail}</p>
       <small title={id}>{alert.event.sent_at} · Ref {id.slice(0, 8)}</small>
-      {closed.has(id) && <p>{closed.get(id)?.ended ? 'Aircraft departed · ' : 'Resolved '}{closed.get(id)?.time}</p>}
+      {closed.has(id) && <p>{closed.get(id)?.detail}{closed.get(id)?.time}</p>}
       <button className="secondary" type="button" disabled={acknowledged.has(id) || closed.has(id)}
         onClick={() => {
           setAcknowledged(previous => new Set(previous).add(id));
