@@ -67,7 +67,11 @@ class OccupancyTowerService(TowerService):
                 self.airports.update_runway_status(airport_id,d['runway_id'],False)
                 self._record(airport_id,d['runway_id'],d['aircraft_id'],'parked',d['request_id'])
             else:
-                self._record(airport_id,d['runway_id'],d['aircraft_id'],'released',d['request_id'])
+                # Release what the aircraft owns, which may not be the runway it used.
+                for owned in self.occupancy(aircraft_id=d['aircraft_id'],airport_id=airport_id):
+                    self._record(airport_id,owned['runway_id'],d['aircraft_id'],'released',d['request_id'])
+                    if owned['runway_id']!=d['runway_id']:
+                        self.airports.update_runway_status(airport_id,owned['runway_id'],True)
         # Ownership transfer is not a claim on free capacity: a parked departure
         # may use its OWN blocked runway even if arrivals already wait in FIFO.
         if self._departure and self._departure['airport_id']==airport_id:
@@ -76,9 +80,9 @@ class OccupancyTowerService(TowerService):
                           if r['phase']=='parked'),None)
             if owner and self._validation_error(decision['aircraft_id'],airport_id,'departure',owner['runway_id']) is None:
                 runway = owner['runway_id']
+                self._record(airport_id,runway,decision['aircraft_id'],'departing',decision['request_id'])
                 self.airports.update_runway_status(airport_id,runway,True)
                 self._save({**decision,'legacy':False},'cleared',runway_id=runway)
-                self._record(airport_id,runway,decision['aircraft_id'],'departing',decision['request_id'])
         super()._promote(airport_id)
 
     def _validation_error(self, aircraft_id, airport_id, operation, runway_id):
@@ -110,7 +114,7 @@ class OccupancyTowerService(TowerService):
         decision = self.get_decision(request_id)
         if decision and decision['outcome']=='cleared':
             aircraft = self._aircraft.get(decision['aircraft_id'])
-            if decision['operation']=='landing' and (aircraft.status!='Parked' or aircraft.altitude!=0):
+            if decision['operation']=='landing' and (aircraft is None or aircraft.status!='Parked' or aircraft.altitude!=0):
                 raise ValueError('Radar must record the landed Parked state before retaining occupancy')
             self._transition = {**decision,'retain':decision['operation']=='landing'}
         try:
@@ -120,7 +124,8 @@ class OccupancyTowerService(TowerService):
 
     def cancel_request(self, request_id, *, reason='Cancelled by operator'):
         decision = self.get_decision(request_id)
-        if decision and decision['outcome']=='cleared' and decision['operation']=='departure' and self.occupancy(aircraft_id=decision['aircraft_id']):
+        if decision and decision['outcome']=='cleared' and decision['operation']=='departure' and any(
+                r['runway_id']==decision['runway_id'] for r in self.occupancy(aircraft_id=decision['aircraft_id'])):
             self._transition = {**decision,'retain':True}
         try:
             return super().cancel_request(request_id,reason=reason)
@@ -139,10 +144,14 @@ def process_requests_with_occupancy(db, *, limit=100, service_factory=OccupancyT
     if isinstance(limit,bool) or not isinstance(limit,int) or limit<1:
         return process_requests(db,limit=limit)  # delegate the original error
     tower = service_factory(db)
-    messages = db.receive_messages(Team.TOWER,sender=Team.RADAR,message_type='runway_request',limit=10000)
-    processed = {row[0] for row in db.connection.execute('SELECT message_id FROM tower_processed_messages')}
-    selected = {m.id for m in messages if m.id not in processed}
-    selected = set(sorted(selected)[:limit])
+    incoming = """SELECT id FROM messages AS m WHERE sender_team='radar'
+        AND recipient_team='tower' AND message_type='runway_request'"""
+    selected = {row[0] for row in db.connection.execute(incoming + """ AND NOT EXISTS (
+        SELECT 1 FROM tower_processed_messages WHERE message_id=m.id) ORDER BY id LIMIT ?""", (limit,))}
+    queued = {row[0] for row in db.connection.execute(incoming + """ AND
+        CASE WHEN json_valid(metadata) THEN json_extract(metadata,'$.request_id') END IN (
+        SELECT request_id FROM tower_requests WHERE outcome='queued' AND operation='departure')""")}
+    messages = [db.receive_messages(Team.TOWER,message_id=i)[0] for i in sorted(selected|queued)]
     for message in messages:
         try:
             metadata = parse_request_metadata(message.metadata)

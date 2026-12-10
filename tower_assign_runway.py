@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 import argparse
+import queue
 import re
+import threading
 import time
 from datetime import datetime, timedelta, timezone
 
@@ -10,8 +12,8 @@ from src.tower.clearance import publish_runway_decision
 
 
 DEFAULT_RUNWAYS = [
-    {"id": "RWY 1", "available": True, "mode": "landing"},
-    {"id": "RWY 2", "available": True, "mode": "landing"},
+    {"id": "RWY 1", "available": True, "mode": "mixed"},
+    {"id": "RWY 2", "available": True, "mode": "mixed"},
 ]
 
 LANDING_COORDINATES = {"latitude": 40.6418, "longitude": -73.7788}
@@ -205,6 +207,11 @@ def parse_manual_assignment(command: str) -> tuple[str, str, float]:
     return aircraft_id, runway_id, altitude
 
 
+def _require_cleared(decision, runway_id: str) -> None:
+    if decision["status"] != "cleared":
+        raise ValueError(f"{runway_id} is not cleared for this request")
+
+
 def assign_manual_runway(
     db,
     aircraft_id: str,
@@ -225,7 +232,7 @@ def assign_manual_runway(
 
     if request_type == "departure":
         aircraft = {"id": aircraft_id, "status": "Departing"}
-        publish_runway_decision(db, aircraft, runways, runway_id=runway_id)
+        _require_cleared(publish_runway_decision(db, aircraft, runways, runway_id=runway_id), runway_id)
         update_aircraft_on_departure_runway(db, aircraft_id, runway_id, altitude)
         if departure_deadlines is not None:
             departure_deadlines[aircraft_id] = (time.time() + 3.0, altitude)
@@ -235,7 +242,7 @@ def assign_manual_runway(
         )
     else:
         aircraft = {"id": aircraft_id, "status": "Landing"}
-        publish_runway_decision(db, aircraft, runways, runway_id=runway_id)
+        _require_cleared(publish_runway_decision(db, aircraft, runways, runway_id=runway_id), runway_id)
         update_aircraft_on_runway(db, aircraft_id, runway_id)
         if landing_deadlines is not None:
             landing_deadlines[aircraft_id] = time.time() + 3.0
@@ -263,6 +270,18 @@ def handle_message(db, message_text: str, pending_requests=None, landing_deadlin
     print(f"{request_type.title()} request pending for {aircraft_id}. Use: assign {aircraft_id} RWY 1 2500")
 
 
+def _read_commands(commands: queue.Queue) -> None:
+    """Read the prompt off the main thread so timers keep running while it waits."""
+    while True:
+        try:
+            line = input("Tower> ")
+        except EOFError:
+            commands.put("quit")
+            return
+        commands.put(line)
+        commands.join()  # let the command's output print before the next prompt
+
+
 def main():
     parser = argparse.ArgumentParser(description="Tower listens for radar requests and manually assigns runways and altitudes.")
     parser.add_argument("--db", default="data/atc_system.db", help="SQLite database file")
@@ -272,11 +291,18 @@ def main():
     landing_deadlines = {}
     departure_deadlines = {}
     pending_requests = {}
+    commands = queue.Queue()
+    handled = False
     try:
         ensure_runways_exist(db)
         print("Tower manual runway assignment mode.")
         print("Commands: pending | assign AC123 RWY 1 2500 | approve AC123 RWY 2 3200 | list | quit")
+        threading.Thread(target=_read_commands, args=(commands,), daemon=True).start()
         while True:
+            if handled:
+                commands.task_done()
+                handled = False
+
             messages = db.receive_messages(Team.TOWER, unread_only=True, limit=20, mark_as_read=True)
             for message in messages:
                 print(f"Tower received: {message.content}")
@@ -297,7 +323,11 @@ def main():
                     if aircraft_id in pending_requests:
                         del pending_requests[aircraft_id]
 
-            cmd = input("Tower> ").strip()
+            try:
+                cmd = commands.get(timeout=0.5).strip()
+            except queue.Empty:
+                continue
+            handled = True
             if not cmd:
                 continue
             if cmd.lower() in {"quit", "exit"}:

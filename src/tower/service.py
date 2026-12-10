@@ -131,7 +131,7 @@ class TowerService:
             else:
                 blocked = True
                 self._save(row,"queued")
-        self.airports._project(airport_id)
+        self.airports.refresh_views(airport_id)
 
     def promote_queue(self, airport_id):
         """Recheck FIFO after administrative changes or Radar flight-state changes."""
