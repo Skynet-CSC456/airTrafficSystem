@@ -11,7 +11,7 @@ export function buildCommandAlerts(events: Event[]) {
       if (event.message_type !== 'unsafe_separation' && event.message_type !== 'unsafe_separation_resolved' &&
           event.message_type !== 'unsafe_separation_ended') continue;
     } else if (!('event_id' in data) ||
-      (event.message_type !== 'conflict' && event.message_type !== 'conflict_resolved')) continue;
+      (event.message_type !== 'emergency' && event.message_type !== 'conflict' && event.message_type !== 'conflict_resolved')) continue;
     if (!separation && !('event_id' in data)) continue;
     const id = separation ? data.conflict_id : data.event_id;
     const ended = event.message_type === 'unsafe_separation_ended';
@@ -22,7 +22,7 @@ export function buildCommandAlerts(events: Event[]) {
       if (!closed.has(id)) closed.set(id, { time: event.sent_at, ended, detail });
     } else if (!alerts.has(id)) {
       const detail = separation ? data.aircraft_ids?.join(' and ') ?? '' : `${data.aircraft_id} · ${data.reason.replaceAll('_', ' ')}`;
-      alerts.set(id, {event, severity: separation ? 1 : 2, detail});
+      alerts.set(id, {event, severity: event.message_type === 'emergency' ? 0 : separation ? 1 : 2, detail});
     }
   }
   const rows = [...alerts].sort(([a, x], [b, y]) =>

@@ -37,13 +37,19 @@ class RequestStore:
 
     def queued_rows(self, airport_id):
         return self._connection.execute("""SELECT * FROM tower_requests
-            WHERE airport_id=? AND outcome='queued' ORDER BY sequence""", (airport_id,)).fetchall()
+            WHERE airport_id=? AND outcome='queued' ORDER BY EXISTS (
+                SELECT 1 FROM shared_state WHERE key='emergency:' || tower_requests.aircraft_id
+            ) DESC, sequence""", (airport_id,)).fetchall()
 
     def queue_position(self, airport_id, sequence):
-        return self._connection.execute("""SELECT COUNT(*) FROM tower_requests
-            WHERE airport_id=? AND outcome='queued' AND sequence<=?""", (airport_id, sequence)).fetchone()[0]
+        return next(index for index, row in enumerate(self.queued_rows(airport_id), 1)
+                    if row['sequence'] == sequence)
 
     def set_outcome(self, request_id, outcome, runway_id):
+        if outcome == 'completed':
+            self._connection.execute("""DELETE FROM shared_state WHERE key=(
+                SELECT 'emergency:' || aircraft_id FROM tower_requests WHERE request_id=?
+            )""", (request_id,))
         self._connection.execute("UPDATE tower_requests SET outcome=?,runway_id=? WHERE request_id=?",
                                  (outcome, runway_id, request_id))
 
@@ -52,8 +58,7 @@ class RequestStore:
                                  (json.dumps(response), request_id))
 
     def queued_decisions(self, airport_id):
-        return [json.loads(row[0]) for row in self._connection.execute("""SELECT response FROM tower_requests
-            WHERE airport_id=? AND outcome='queued' ORDER BY sequence""", (airport_id,))]
+        return [json.loads(row['response']) for row in self.queued_rows(airport_id)]
 
     def decisions(self):
         return [json.loads(row[0]) for row in self._connection.execute(

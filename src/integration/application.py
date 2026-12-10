@@ -159,6 +159,27 @@ class Application:
                 raise InputError('Aircraft update was stale', 409)
             return asdict(store.get(aircraft_id))
 
+    def report_emergency(self, payload):
+        aircraft_id = identifier(payload.get('aircraft_id'), 'Aircraft ID')
+        reason = payload.get('reason')
+        if reason not in ('hijacking', 'sick_passenger'):
+            raise InputError('Choose hijacking or sick passenger')
+        with self.lock, closing(create_database(self.database)) as db:
+            aircraft = AircraftStore(db).get(aircraft_id)
+            if aircraft is None:
+                raise InputError('Unknown aircraft', 404)
+            event = {'schema_version': 1, 'event_id': str(uuid4()), 'reason': reason,
+                     'aircraft_id': aircraft_id}
+            content = f"{aircraft_id} emergency: {reason.replace('_', ' ')}"
+            tower = self.tower_factory(db)
+            with db.transaction():
+                db.send_message(Team.RADAR, Team.TOWER, content, message_type='emergency', metadata=event)
+                if aircraft.altitude > 0 and aircraft.status != 'Parked':
+                    self._send_request(db, aircraft, tower, {
+                        'aircraft_id': aircraft_id, 'operation': 'landing',
+                    })
+            return event
+
     def request_clearance(self, payload):
         if payload.get('operation') not in ('landing','departure'):
             raise InputError('Operation must be landing or departure')
@@ -305,7 +326,7 @@ class Application:
                             for row in db.list_shared_state(category='command_alert_ack')],
                         'alert_events':sorted((event for event in messages if event['sender']=='tower'
                             and event['recipient']=='command' and event['status']=='received'
-                            and event['message_type'] in ('conflict','conflict_resolved',
+                            and event['message_type'] in ('emergency','conflict','conflict_resolved',
                                                           'unsafe_separation','unsafe_separation_resolved',
                                                           'unsafe_separation_ended')),
                             key=lambda event:event['id']),

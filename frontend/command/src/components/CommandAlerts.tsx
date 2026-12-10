@@ -33,6 +33,7 @@ export function CommandAlerts({ events, compact = false, acknowledgedAlerts }: {
 
   const { rows, closed } = buildCommandAlerts(events);
 
+  const lastSeenEvent = useRef<number | null>(null);
   const shouldPlay = !compact && soundEnabled &&
     rows.some(([id]) => !closed.has(id) && !acknowledged.has(id));
 
@@ -41,19 +42,35 @@ export function CommandAlerts({ events, compact = false, acknowledgedAlerts }: {
     const audio = audioRef.current;
     if (!audio) return;
     if (!shouldPlay) return;
+    audio.loop = true;
     void audio.play().catch(() => undefined);
     return () => {
       audio.pause();
       audio.currentTime = 0;
     };
   }, [compact, shouldPlay]);
+  // A correction can finish between dashboard polls. Announce a newly seen
+  // separation once even when its opening and resolution arrive together.
+  useEffect(() => {
+    const previous = lastSeenEvent.current;
+    lastSeenEvent.current = Math.max(previous ?? 0, ...events.map(event => event.id));
+    const audio = audioRef.current;
+    if (!audio || compact || !soundEnabled || shouldPlay || previous === null) return;
+    const justResolved = rows.some(([id, alert]) => alert.severity === 1 &&
+      alert.event.id > previous && closed.has(id) && !acknowledged.has(id));
+    if (justResolved) {
+      audio.loop = false;
+      audio.currentTime = 0;
+      void audio.play().catch(() => undefined);
+    }
+  }, [events, compact, soundEnabled, shouldPlay, rows, closed, acknowledged]);
   if (compact) {
     const activeRows = rows.filter(([id]) => !closed.has(id));
     return <div className="heading-alert" aria-live="polite">
       {activeRows.length === 0
         ? <span className="heading-alert-clear">No active alerts</span>
         : activeRows.slice(0, 2).map(([id, alert]) => <div className={`heading-alert-item severity-${alert.severity}`} key={id}>
-            <strong>{alert.severity === 1 ? 'Unsafe separation' : 'Conflict'}</strong>
+            <strong>{alert.severity === 0 ? 'Emergency' : alert.severity === 1 ? 'Unsafe separation' : 'Conflict'}</strong>
             <span>{alert.detail}</span>
           </div>)}
     </div>;
@@ -72,7 +89,7 @@ export function CommandAlerts({ events, compact = false, acknowledgedAlerts }: {
     <ul className="command-alert-list" aria-live="polite">{rows.map(([id, alert]) => <li key={id}
       className={`command-alert severity-${alert.severity}${closed.has(id) ? ' resolved' : ''}`}>
       <div className="panel-heading">
-        <strong>Severity {alert.severity} · {alert.severity === 1 ? 'Unsafe separation' : 'Conflict'}</strong>
+        <strong>Severity {alert.severity} · {alert.severity === 0 ? 'Emergency' : alert.severity === 1 ? 'Unsafe separation' : 'Conflict'}</strong>
         <span className="tag">{closed.get(id)?.ended ? 'Ended' : closed.has(id) ? 'Resolved' : 'Active'}</span>
       </div>
       <p>{alert.detail}</p>
