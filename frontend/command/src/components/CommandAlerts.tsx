@@ -1,3 +1,4 @@
+import { buildCommandAlerts } from '../commandAlertModel';
 import { useEffect, useRef, useState } from 'react';
 import { api, type Event } from '../api';
 
@@ -30,34 +31,9 @@ export function CommandAlerts({ events, compact = false, acknowledgedAlerts }: {
     }
   }, [compact]);
 
-  const closed = new Map<string, { time: string; ended: boolean; detail: string }>();
-  const alerts = new Map<string, { event: Event; severity: number; detail: string }>();
-  for (const event of events) {
-    const data = event.metadata;
-    if (!data || event.sender !== 'tower' || event.recipient !== 'command' || event.status !== 'received') continue;
-    const separation = 'conflict_id' in data;
-    if (separation) {
-      if (event.message_type !== 'unsafe_separation' && event.message_type !== 'unsafe_separation_resolved' &&
-          event.message_type !== 'unsafe_separation_ended') continue;
-    } else if (!('event_id' in data) ||
-      (event.message_type !== 'emergency' && event.message_type !== 'conflict' && event.message_type !== 'conflict_resolved')) continue;
-    if (!separation && !('event_id' in data)) continue;
-    const id = separation ? data.conflict_id : data.event_id;
-    const ended = event.message_type === 'unsafe_separation_ended';
-    if (ended || event.message_type.endsWith('_resolved')) {
-      const detail = ended
-        ? (separation && data.ended_reason === 'aircraft_landed' ? 'Aircraft landed' : 'Aircraft departed') + ' · '
-        : 'Resolved ';
-      if (!closed.has(id)) closed.set(id, { time: event.sent_at, ended, detail });
-    } else if (!alerts.has(id)) {
-      const detail = separation ? data.aircraft_ids?.join(' and ') ?? '' : `${data.aircraft_id} · ${data.reason.replaceAll('_', ' ')}`;
-      alerts.set(id, {event, severity: event.message_type === 'emergency' ? 0 : separation ? 1 : 2, detail});
-    }
-  }
-  const rows = [...alerts].sort(([a, x], [b, y]) =>
-    Number(closed.has(a)) - Number(closed.has(b)) || x.severity - y.severity || y.event.id - x.event.id
-  );
+  const { rows, closed } = buildCommandAlerts(events);
 
+  const lastSeenEvent = useRef<number | null>(null);
   const shouldPlay = !compact && soundEnabled &&
     rows.some(([id]) => !closed.has(id) && !acknowledged.has(id));
 
@@ -66,12 +42,28 @@ export function CommandAlerts({ events, compact = false, acknowledgedAlerts }: {
     const audio = audioRef.current;
     if (!audio) return;
     if (!shouldPlay) return;
+    audio.loop = true;
     void audio.play().catch(() => undefined);
     return () => {
       audio.pause();
       audio.currentTime = 0;
     };
   }, [compact, shouldPlay]);
+  // A correction can finish between dashboard polls. Announce a newly seen
+  // separation once even when its opening and resolution arrive together.
+  useEffect(() => {
+    const previous = lastSeenEvent.current;
+    lastSeenEvent.current = Math.max(previous ?? 0, ...events.map(event => event.id));
+    const audio = audioRef.current;
+    if (!audio || compact || !soundEnabled || shouldPlay || previous === null) return;
+    const justResolved = rows.some(([id, alert]) => alert.severity === 1 &&
+      alert.event.id > previous && closed.has(id) && !acknowledged.has(id));
+    if (justResolved) {
+      audio.loop = false;
+      audio.currentTime = 0;
+      void audio.play().catch(() => undefined);
+    }
+  }, [events, compact, soundEnabled, shouldPlay, rows, closed, acknowledged]);
   if (compact) {
     const activeRows = rows.filter(([id]) => !closed.has(id));
     return <div className="heading-alert" aria-live="polite">
