@@ -121,12 +121,19 @@ class AircraftStore:
             self._save_shared_state(state)
         return state
 
+    # Select this model's columns explicitly so databases from the earlier
+    # emergency implementation can keep their extra emergency_type column.
+    _AIRCRAFT_COLUMNS = "id, latitude, longitude, status, altitude, timestamp, runway_id, delay_hours, fuel_percent"
+
     def get(self, aircraft_id: str) -> AircraftState | None:
-        row = self.connection.execute("SELECT * FROM aircraft WHERE id = ?", (aircraft_id,)).fetchone()
+        row = self.connection.execute(
+            f"SELECT {self._AIRCRAFT_COLUMNS} FROM aircraft WHERE id = ?", (aircraft_id,)
+        ).fetchone()
         return AircraftState(**dict(row)) if row else None
 
     def list(self) -> list[AircraftState]:
-        return [AircraftState(**dict(row)) for row in self.connection.execute("SELECT * FROM aircraft ORDER BY id")]
+        rows = self.connection.execute(f"SELECT {self._AIRCRAFT_COLUMNS} FROM aircraft ORDER BY id")
+        return [AircraftState(**dict(row)) for row in rows]
 
     def update(self, state: AircraftState) -> bool:
         """Return False for stale/duplicate updates; unknown IDs raise KeyError.

@@ -26,3 +26,9 @@ same alert lifecycle as Conflict messages.
 Implementation: `src/tower/r3.py`.
 Protocol: `src/tower/_r3_protocol.py`. Queue: `src/tower/_r3_store.py`.
 Tests: `tests/tower/test_r3.py`.
+
+In the integrated Command application, an explicit emergency declaration also
+submits one landing request through Radar when no active landing request
+exists. A declaration on an already queued or cleared aircraft reuses its
+request. Ordinary Airborne creation leaves landing under operator control.
+The Command alert acknowledgment only affects notification playback.
