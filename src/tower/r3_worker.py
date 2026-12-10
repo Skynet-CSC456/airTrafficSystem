@@ -12,11 +12,8 @@ from src.tower.messaging import assign_runway_to_aircraft
 from src.tower.occupancy import process_requests_with_occupancy
 from src.tower.r3 import TowerR3Service
 
-ALL_INPUT_TYPES = R2_INPUT_TYPES + R3_INPUT_TYPES
-
-
-def _process_messages(db, tower, limit):
-    placeholders = ",".join("?" for _ in ALL_INPUT_TYPES)
+def _process_messages(db, tower, limit, input_types):
+    placeholders = ",".join("?" for _ in input_types)
     for _ in range(limit):
         with db.transaction():
             row = db.connection.execute(
@@ -25,14 +22,14 @@ def _process_messages(db, tower, limit):
                 AND message_type IN ({placeholders}) AND NOT EXISTS (
                     SELECT 1 FROM tower_processed_messages WHERE message_id=m.id)
                 ORDER BY id LIMIT 1""",
-                ALL_INPUT_TYPES,
+                input_types,
             ).fetchone()
             if row is None:
                 break
             message = db.receive_messages(Team.TOWER, message_id=row["id"])[0]
             try:
                 if message.message_type in R3_INPUT_TYPES:
-                    tower.apply_event(parse_r3_event(message))
+                    tower.apply_event(parse_r3_event(message), message_id=message.id)
                 else:
                     tower.apply_event(parse_r2_event(message))
             except (ValueError, KeyError) as exc:
@@ -64,10 +61,11 @@ def _process_messages(db, tower, limit):
 
 def run_cycle(db, tower, *, limit=100):
     """Process R1 runway requests, R2 events, R3 events and timed releases."""
+    _process_messages(db, tower, limit, R3_INPUT_TYPES)
     process_requests_with_occupancy(
         db, limit=limit, service_factory=lambda _: tower
     )
-    _process_messages(db, tower, limit)
+    _process_messages(db, tower, limit, R2_INPUT_TYPES)
     completed = tower.release_due()
     tower.evaluate_separation()
     return completed
