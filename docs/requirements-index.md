@@ -24,3 +24,4 @@
 | REQ-TWR-010 | Tower | R2 nonemergency queue prioritization and resolution | src/tower/r2.py | tests/tower/test_r2.py | 1, 2 or 3 positions |
 | REQ-TWR-011 | Tower | R2 classroom separation detection and correlated Command alerts | src/tower/r2.py | tests/tower/test_r2.py | 0.1 degrees on either axis |
 | REQ-TWR-012 | Tower | R2 earliest runway release after assignment | src/tower/r2.py | tests/tower/test_r2.py | 30 seconds |
+| REQ-TWR-013 | Tower | R3 emergency aircraft to the top of the queue | src/tower/r2.py | tests/tower/test_r2.py | Conflict message workflow |

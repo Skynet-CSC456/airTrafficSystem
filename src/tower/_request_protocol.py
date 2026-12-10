@@ -59,8 +59,8 @@ def parse_r2_event(message):
             value = metadata[field]
             if not isinstance(value, str) or not value.strip() or value != value.strip():
                 raise ValueError(f'Invalid R2 field {field}')
-    if message.message_type == 'conflict' and metadata['emergency'] is not False:
-        raise ValueError('R2 conflict must be explicitly nonemergency')
+    if message.message_type == 'conflict' and metadata['emergency'] is not (metadata['reason'] == 'emergency'):
+        raise ValueError('R2 conflict emergency flag must be true exactly for the emergency reason')
     return {**metadata, 'type': message.message_type}
 
 

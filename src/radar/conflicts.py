@@ -1,7 +1,8 @@
 """REQ-RAD-008: signal potential conflicts to Tower continuously.
 
-Radar detects non-emergency conflicts from each aircraft's reported delay and
-fuel; the rules (2 hours late, 4 hours late, low fuel) are in conflict_rules.py.
+Radar detects conflicts from each aircraft's reported delay and fuel, and from a
+declared emergency (REQ-TWR-013); the rules (2 hours late, 4 hours late, low
+fuel, emergency) are in conflict_rules.py. All follow the same lifecycle.
 
 While an aircraft's landing request is queued at Tower, Radar sends a version-1
 ``conflict`` message for each open conflict every second until Tower sends
@@ -20,7 +21,7 @@ from uuid import uuid4
 
 from src.db import MessageDatabase
 from src.radar.aircraft import AircraftStore
-from src.radar.conflict_rules import detect_conflicts
+from src.radar.conflict_rules import EMERGENCY, detect_conflicts
 from src.radar.tower_inbox import send_to_tower, unprocessed_tower_messages
 
 CONFLICT_TYPE = "conflict"
@@ -91,7 +92,7 @@ def send_conflict_signals(db: MessageDatabase, *, now: datetime | None = None) -
             event_id = record["event_id"] if record else f"conflict-{aircraft_id}-{reason}-{uuid4().hex[:8]}"
             message_id = send_to_tower(db, CONFLICT_TYPE, f"Conflict: {aircraft_id} {reason.replace('_', ' ')}", {
                 "event_id": event_id, "request_id": request_id, "aircraft_id": aircraft_id,
-                "reason": reason, "emergency": False,
+                "reason": reason, "emergency": reason == EMERGENCY,
             }, now=now)
             db.upsert_shared_state(key, {
                 "aircraft_id": aircraft_id,

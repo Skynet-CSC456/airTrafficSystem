@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { canBegin } from '../useOperations';
 import { api, type Aircraft, type AircraftInput, type Airport, type FlightStatus } from '../api';
-type AircraftDraft = Omit<AircraftInput, 'altitude' | 'delay_hours' | 'fuel_percent'> & { altitude: string };
+type AircraftDraft = Omit<AircraftInput, 'altitude' | 'delay_hours' | 'fuel_percent' | 'emergency'> & { altitude: string };
 function altitudeNumber(draft: string) {
   const altitude=Number(draft);
   if (!draft.trim()) throw new Error('Enter an altitude before saving.');
@@ -9,9 +9,11 @@ function altitudeNumber(draft: string) {
     throw new Error('Altitude must be a finite number of 0 or greater.');
   return altitude;
 }
-function telemetry(form: HTMLFormElement) {
+function telemetry(form: HTMLFormElement, declared = false) {
   const fields = new FormData(form);
-  const values: Pick<AircraftInput, 'delay_hours' | 'fuel_percent'> = {};
+  const values: Pick<AircraftInput, 'delay_hours' | 'fuel_percent' | 'emergency'> = {};
+  const emergency = fields.get('emergency') === 'yes';
+  if (emergency !== declared) values.emergency = emergency;
   for (const key of ['delay_hours', 'fuel_percent'] as const) {
     const value = fields.get(key);
     if (typeof value === 'string' && value !== '') values[key] = Number(value);
@@ -26,6 +28,8 @@ function TelemetryFields({ aircraft }: { aircraft?: Aircraft }) {
       defaultValue={aircraft?.delay_hours ?? ''} placeholder="Optional"/></label>
     <label>{label}Fuel remaining (%)<input name="fuel_percent" type="number" min="0" max="100" step="any"
       defaultValue={aircraft?.fuel_percent ?? ''} placeholder="Optional"/></label>
+    <label>{label}Emergency<select name="emergency"
+      defaultValue={aircraft?.emergency ? 'yes' : 'no'}><option value="no">No</option><option value="yes">Yes</option></select></label>
   </div>;
 }
 
@@ -42,6 +46,7 @@ export function AircraftForm({ airport, busy, execute }: { airport: Airport; bus
       const result = await api.createAircraft(payload);
       (form.elements.namedItem('delay_hours') as HTMLInputElement).value = '';
       (form.elements.namedItem('fuel_percent') as HTMLInputElement).value = '';
+      (form.elements.namedItem('emergency') as HTMLSelectElement).value = 'no';
       return result;
     }); }}>
     <label>Aircraft ID<input required value={data.id} onChange={e => setData({ ...data, id: e.target.value })} placeholder="SKY001"/></label>
@@ -54,7 +59,7 @@ export function AircraftTable({ aircraft, busy, execute, begin, retry, operation
   const [editing, setEditing] = useState<AircraftDraft | null>(null);
   const [editError, setEditError] = useState('');
   return <section className="panel"><div className="panel-heading"><div><span className="eyebrow">AUTHORITATIVE RADAR RECORDS</span><h2>Aircraft & clearances</h2></div><span>{aircraft.length} TRACKED</span></div>
-    <div className="table-scroll"><table><thead><tr><th>Aircraft</th><th>Position / boundary</th><th>Flight / altitude</th><th>Tower decision</th><th>Radar applied</th><th>Controls</th></tr></thead><tbody>{aircraft.map(a => <tr key={a.id}><td><strong>{a.id}</strong></td><td>{a.latitude.toFixed(4)}, {a.longitude.toFixed(4)}<br/><span className={'tag ' + a.classification}>{a.classification}</span></td><td>{a.status}<br/>{a.altitude} m{a.delay_hours != null && <><br/>Delay {a.delay_hours} h</>}{a.fuel_percent != null && <><br/>Fuel {a.fuel_percent}%</>}{a.occupancy && <><br/>Occupies {a.occupancy.runway_id}</>}</td><td>{a.tower_decision ? <>{a.tower_decision.operation} / {a.tower_decision.outcome}<br/>{a.tower_decision.runway_id || (a.tower_decision.queue_position ? `Queue ${a.tower_decision.queue_position}` : a.tower_decision.reason)}</> : 'No request'}</td><td>{a.radar_clearance ? <>{a.radar_clearance.outcome}<br/>{a.radar_clearance.runway_id || '—'}<br/><small>message #{a.radar_clearance.source_message_id}</small></> : 'No applied response'}</td><td><div className="actions"><button className="secondary" disabled={busy || !!a.tower_decision && ['queued','cleared'].includes(a.tower_decision.outcome)} onClick={() => void execute(() => api.request(a.id, 'landing'))}>{a.status === 'Airborne' ? 'Request Landing' : 'Land'} {a.id}</button><button className="secondary" disabled={busy || a.status !== 'Parked' || !!a.tower_decision && ['queued','cleared'].includes(a.tower_decision.outcome)} onClick={() => void execute(() => api.request(a.id, 'departure'))}>Depart {a.id}</button><button className="secondary" disabled={busy} onClick={() => { setEditError(''); setEditing({ id: a.id, latitude: a.latitude, longitude: a.longitude, altitude: String(a.altitude), status: a.status }); }}>Edit {a.id}</button>{a.tower_decision?.outcome === 'cleared' && <>{canBegin(a) && !!operationErrors['begin:' + a.tower_decision.request_id] && <button disabled={busy} onClick={() => void execute(() => (begin || api.begin)(a.tower_decision!.request_id))}>Retry start {a.id}</button>}{a.flight?.request_id === a.tower_decision.request_id && a.flight.phase === 'running' && !a.flight.paused_at && <span>In motion / awaiting backend completion</span>}{a.flight?.request_id === a.tower_decision.request_id && (a.flight.phase === 'failed' || a.flight.phase === 'running' && Date.now() >= (a.flight.started_at + a.flight.duration) * 1000 && !a.flight.paused_at) && <button disabled={busy} onClick={() => void execute(() => (retry || api.complete)(a.tower_decision!.request_id))}>Retry completion {a.id}</button>}</>}</div></td></tr>)}</tbody></table></div>
+    <div className="table-scroll"><table><thead><tr><th>Aircraft</th><th>Position / boundary</th><th>Flight / altitude</th><th>Tower decision</th><th>Radar applied</th><th>Controls</th></tr></thead><tbody>{aircraft.map(a => <tr key={a.id}><td><strong>{a.id}</strong>{a.emergency && <><br/><span className="tag emergency">EMERGENCY</span></>}</td><td>{a.latitude.toFixed(4)}, {a.longitude.toFixed(4)}<br/><span className={'tag ' + a.classification}>{a.classification}</span></td><td>{a.status}<br/>{a.altitude} m{a.delay_hours != null && <><br/>Delay {a.delay_hours} h</>}{a.fuel_percent != null && <><br/>Fuel {a.fuel_percent}%</>}{a.occupancy && <><br/>Occupies {a.occupancy.runway_id}</>}</td><td>{a.tower_decision ? <>{a.tower_decision.operation} / {a.tower_decision.outcome}<br/>{a.tower_decision.runway_id || (a.tower_decision.queue_position ? `Queue ${a.tower_decision.queue_position}` : a.tower_decision.reason)}</> : 'No request'}</td><td>{a.radar_clearance ? <>{a.radar_clearance.outcome}<br/>{a.radar_clearance.runway_id || '—'}<br/><small>message #{a.radar_clearance.source_message_id}</small></> : 'No applied response'}</td><td><div className="actions"><button className="secondary" disabled={busy || !!a.tower_decision && ['queued','cleared'].includes(a.tower_decision.outcome)} onClick={() => void execute(() => api.request(a.id, 'landing'))}>{a.status === 'Airborne' ? 'Request Landing' : 'Land'} {a.id}</button><button className="secondary" disabled={busy || a.status !== 'Parked' || !!a.tower_decision && ['queued','cleared'].includes(a.tower_decision.outcome)} onClick={() => void execute(() => api.request(a.id, 'departure'))}>Depart {a.id}</button><button className="secondary" disabled={busy} onClick={() => { setEditError(''); setEditing({ id: a.id, latitude: a.latitude, longitude: a.longitude, altitude: String(a.altitude), status: a.status }); }}>Edit {a.id}</button>{a.tower_decision?.outcome === 'cleared' && <>{canBegin(a) && !!operationErrors['begin:' + a.tower_decision.request_id] && <button disabled={busy} onClick={() => void execute(() => (begin || api.begin)(a.tower_decision!.request_id))}>Retry start {a.id}</button>}{a.flight?.request_id === a.tower_decision.request_id && a.flight.phase === 'running' && !a.flight.paused_at && <span>In motion / awaiting backend completion</span>}{a.flight?.request_id === a.tower_decision.request_id && (a.flight.phase === 'failed' || a.flight.phase === 'running' && Date.now() >= (a.flight.started_at + a.flight.duration) * 1000 && !a.flight.paused_at) && <button disabled={busy} onClick={() => void execute(() => (retry || api.complete)(a.tower_decision!.request_id))}>Retry completion {a.id}</button>}</>}</div></td></tr>)}</tbody></table></div>
     {!aircraft.length && <p className="empty">No aircraft. Add a Radar record to begin.</p>}
     {editing && <form key={editing.id} className="edit-form" onSubmit={e => {
       e.preventDefault();
@@ -62,7 +67,7 @@ export function AircraftTable({ aircraft, busy, execute, begin, retry, operation
       try { altitude=altitudeNumber(editing.altitude); } catch(error) { setEditError((error as Error).message); return; }
       setEditError('');
       const { id, ...changes } = editing;
-      const payload = { ...changes, altitude, ...telemetry(e.currentTarget) };
+      const payload = { ...changes, altitude, ...telemetry(e.currentTarget, !!aircraft.find(a => a.id === id)?.emergency) };
       void execute(() => api.updateAircraft(id, payload));
     }}><h3>Update {editing.id}</h3><div className="form-grid">{(['latitude', 'longitude', 'altitude'] as const).map(key => <label key={key}>Update {key}<input type={key === 'altitude' ? 'text' : 'number'} inputMode={key === 'altitude' ? 'decimal' : undefined} required={key !== 'altitude'} step="any" value={editing[key]} onChange={e => setEditing({ ...editing, [key]: key === 'altitude' ? e.target.value : Number(e.target.value) })}/></label>)}<label>Update status<select value={editing.status} onChange={e => setEditing({ ...editing, status: e.target.value as FlightStatus })}><option>Parked</option><option>Landing</option><option>Airborne</option><option>Departing</option></select></label></div><TelemetryFields aircraft={aircraft.find(a => a.id === editing.id)}/>{editError && <p role="alert">{editError}</p>}<button disabled={busy}>Save aircraft update</button><button type="button" className="secondary" onClick={() => setEditing(null)}>Close editor</button></form>}
     <p className="muted">Tower owns permissions; Radar applied means the response consumer persisted clearance state. Motion begins only after Radar applies clearance. Landing retains the occupied runway. Departure releases it after takeoff.</p></section>;

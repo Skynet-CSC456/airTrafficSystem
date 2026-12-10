@@ -1,7 +1,7 @@
 export type FlightStatus = 'Parked' | 'Landing' | 'Airborne' | 'Departing';
 export type Operation = 'landing' | 'departure';
 export interface Decision { schema_version: number; request_id: string; aircraft_id: string; airport_id: string; operation: Operation; outcome: 'cleared' | 'queued' | 'rejected' | 'completed'; runway_id: string | null; queue_position: number | null; reason: string | null; timestamp: string; source_message_id?: number; applied_at?: string; }
-export interface AircraftInput { delay_hours?: number | null; fuel_percent?: number | null; id: string; latitude: number; longitude: number; altitude: number; status: FlightStatus; }
+export interface AircraftInput { delay_hours?: number | null; fuel_percent?: number | null; emergency?: boolean | null; id: string; latitude: number; longitude: number; altitude: number; status: FlightStatus; }
 export interface Point { latitude: number; longitude: number; }
 export interface Flight { request_id: string; aircraft_id: string; operation: Operation; runway_id: string; segment_weights?: number[]; completed_at?: number; started_at: number; paused_at?: number; duration: number; phase: 'running' | 'failed' | 'completed'; error: string | null; points: Point[]; }
 export interface Occupancy { aircraft_id: string; runway_id: string; phase: 'parked' | 'departing'; }

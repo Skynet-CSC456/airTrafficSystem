@@ -413,3 +413,60 @@ def test_parked_track_alone_does_not_end_an_existing_separation_alert(system):
     update(store, 'B', status='Parked', altitude=0)
     tower.evaluate_separation()
     assert not messages(db, Team.COMMAND, 'unsafe_separation_ended', 'unsafe_separation_resolved')
+
+
+def queued_landings(tower, store, names):
+    plane(store, 'P', parked=True)
+    tower.park_aircraft('P', 'JFK')
+    for index, name in enumerate(names):
+        plane(store, name, longitude=-73 + 15 * index)
+        tower.request_runway(name, name, 'JFK', 'landing')
+
+
+def test_emergency_moves_to_top_and_keeps_declaration_order(system):
+    """REQ-TWR-013."""
+    db, tower, store, clock, path = system
+    queued_landings(tower, store, 'ABCDE')
+    conflict(db, 'D', 'emergency', 'DE', emergency=True)
+    run_cycle(db, tower)
+    assert queue(tower) == list('DABCE')
+    conflict(db, 'C', 'emergency', 'CE', emergency=True)
+    run_cycle(db, tower)
+    assert queue(tower) == list('DCABE')
+    # Nonemergency priority never passes an emergency, and cannot move one.
+    conflict(db, 'E', 'low_fuel', 'EF')
+    conflict(db, 'C', 'delay_4h', 'C4')
+    run_cycle(db, tower)
+    assert queue(tower) == list('DCEAB')
+    # A repeat does not reorder, and the order survives a restart.
+    conflict(db, 'C', 'emergency', 'CE', emergency=True)
+    with closing(create_database(path)) as restarted:
+        service = TowerR2Service(restarted, clock=lambda: clock.now)
+        run_cycle(restarted, service)
+        assert queue(service) == list('DCEAB')
+
+
+def test_emergency_follows_the_conflict_message_workflow(system):
+    db, tower, store, clock, path = system
+    queued_landings(tower, store, 'AB')
+    conflict(db, 'B', 'emergency', 'BE', emergency=True)
+    run_cycle(db, tower)
+    (alert,) = messages(db, Team.COMMAND, 'conflict')
+    assert (alert.content, alert.metadata['severity'], alert.metadata['reason']) == ('Emergency', 1, 'emergency')
+    (applied,) = messages(db, Team.RADAR, 'conflict_priority_applied')
+    assert not messages(db, Team.COMMAND, 'conflict_resolved')
+    db.send_message(Team.RADAR, Team.TOWER, 'Conflict Resolved', message_type='conflict_resolved',
+                    metadata=dict(schema_version=1, event_id='BE', request_id='B', aircraft_id='B',
+                                  reason='emergency', timestamp=datetime.now(timezone.utc).isoformat()))
+    run_cycle(db, tower)
+    (resolved,) = messages(db, Team.COMMAND, 'conflict_resolved')
+    assert resolved.metadata['severity'] == 1
+
+
+def test_emergency_flag_must_match_reason(system):
+    db, tower, store, clock, path = system
+    queued_landings(tower, store, 'AB')
+    conflict(db, 'B', 'emergency', 'unflagged')
+    run_cycle(db, tower)
+    assert queue(tower) == list('AB')
+    assert not messages(db, Team.COMMAND, 'conflict')

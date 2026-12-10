@@ -9,12 +9,22 @@ SEPARATION_DEGREES = 0.1
 RUNWAY_DELAY_SECONDS = 30
 
 
-def advance_in_queue(request_ids, request_id, positions):
-    """Move only the named request, preserving the other requests' relative order."""
+def advance_in_queue(request_ids, request_id, positions, *, floor=0):
+    """Move only the named request, preserving the other requests' relative order.
+
+    ``floor`` is the first index it may take (the places ahead are for emergencies).
+    """
     ordered = list(request_ids)
     index = ordered.index(request_id)
     ordered.pop(index)
-    ordered.insert(max(0, index - positions), request_id)
+    ordered.insert(max(floor, index - positions), request_id)
+    return ordered
+
+
+def move_to_emergency_front(request_ids, request_id, emergency_ids):
+    """REQ-TWR-013: top of the queue, behind only emergencies declared earlier."""
+    ordered = [item for item in request_ids if item != request_id]
+    ordered.insert(sum(item in emergency_ids for item in ordered), request_id)
     return ordered
 
 

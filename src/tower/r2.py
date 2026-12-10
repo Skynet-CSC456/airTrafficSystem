@@ -12,7 +12,7 @@ from src.db import Team
 from src.tower._request_protocol import send_r2_message
 from src.tower._r2_policy import (
     DELAY_ADVANCES, RUNWAY_DELAY_SECONDS, advance_in_queue, current_airborne,
-    corrective_target, separation, unsafe_separation,
+    corrective_target, move_to_emergency_front, separation, unsafe_separation,
 )
 from src.tower._r2_store import R2RequestStore
 from src.tower.occupancy import OccupancyTowerService
@@ -91,20 +91,32 @@ class TowerR2Service(OccupancyTowerService):
             return completed
 
     def _prioritize(self, decision, event):
-        """REQ-TWR-010: apply one nonemergency priority increase to the real queue."""
-        if event['reason'] not in DELAY_ADVANCES:
+        """REQ-TWR-010/013: apply a conflict or emergency priority to the real queue."""
+        emergency = event['reason'] == 'emergency'
+        if not emergency and event['reason'] not in DELAY_ADVANCES:
             raise ValueError('Unknown nonemergency conflict reason')
         if decision['outcome'] != 'queued' or decision['operation'] != 'landing':
             raise ValueError('Conflict priority requires a currently queued request')
-        advance = DELAY_ADVANCES[event['reason']]
-        previous = self._requests.advance_for(event['request_id'])
+        request_id = event['request_id']
         response = {key: event[key] for key in ('event_id', 'request_id', 'aircraft_id', 'reason', 'timestamp')}
-        change = advance - previous
-        send_r2_message(self._db, Team.COMMAND, 'conflict', 'Conflict', {**response, 'severity': 2})
-        if change > 0:
-            request_ids = [row['request_id'] for row in self._requests.queued_rows(decision['airport_id'])]
-            order = advance_in_queue(request_ids, event['request_id'], change)
-            self._requests.save_order(order, event['request_id'], advance)
+        send_r2_message(self._db, Team.COMMAND, 'conflict', 'Emergency' if emergency else 'Conflict',
+                        {**response, 'severity': 1 if emergency else 2})
+        request_ids = [row['request_id'] for row in self._requests.queued_rows(decision['airport_id'])]
+        emergencies = self._requests.emergency_ids()
+        order, advance = None, 0
+        if emergency:
+            self._requests.mark_emergency(request_id)
+            if request_id not in emergencies:
+                order = move_to_emergency_front(request_ids, request_id, emergencies)
+        else:
+            advance = DELAY_ADVANCES[event['reason']]
+            change = advance - self._requests.advance_for(request_id)
+            # An emergency is already at the front; others stop behind the last emergency.
+            if change > 0 and request_id not in emergencies:
+                order = advance_in_queue(request_ids, request_id, change,
+                                         floor=sum(item in emergencies for item in request_ids))
+        if order is not None:
+            self._requests.save_order(order, request_id, advance)
             self._promote(decision['airport_id'])
         applied = {**response, 'timestamp': datetime.now(timezone.utc).isoformat()}
         self._db.upsert_shared_state('tower_r2_conflict:' + event['event_id'],
@@ -124,7 +136,8 @@ class TowerR2Service(OccupancyTowerService):
             self._db.upsert_shared_state(key, {**pending, 'active': False}, category='tower_r2_conflict')
             send_r2_message(self._db, Team.COMMAND, 'conflict_resolved', 'Conflict Resolved',
                             {**{field: event[field] for field in fields},
-                             'timestamp': event['timestamp'], 'severity': 2})
+                             'timestamp': event['timestamp'],
+                             'severity': 1 if event['reason'] == 'emergency' else 2})
 
     def _confirm_separation(self, event):
         for row in self._db.list_shared_state(category='tower_r2_separation'):

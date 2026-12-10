@@ -15,6 +15,14 @@ class R2RequestStore(RequestStore):
             eligible_at REAL NOT NULL, completion_reported INTEGER NOT NULL DEFAULT 0)""")
         self._connection.execute("""CREATE TABLE IF NOT EXISTS tower_r2_event (
             event_id TEXT PRIMARY KEY, payload TEXT NOT NULL)""")
+        self._connection.execute("""CREATE TABLE IF NOT EXISTS tower_r2_emergency (
+            request_id TEXT PRIMARY KEY REFERENCES tower_requests(request_id) ON DELETE CASCADE)""")
+
+    def mark_emergency(self, request_id):
+        self._connection.execute('INSERT OR IGNORE INTO tower_r2_emergency VALUES (?)', (request_id,))
+
+    def emergency_ids(self):
+        return {row[0] for row in self._connection.execute('SELECT request_id FROM tower_r2_emergency')}
 
     def queued_rows(self, airport_id):
         return self._connection.execute("""SELECT r.* FROM tower_requests AS r

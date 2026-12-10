@@ -261,3 +261,15 @@ def test_many_concurrent_aircraft_are_signalled_without_degradation(db):
     started = time.perf_counter()
     assert len(send_conflict_signals(db, now=NOW + timedelta(seconds=1))) == expected  # the next second, all again
     assert time.perf_counter() - started < 1.0
+
+
+def test_declared_emergency_is_signalled_like_a_conflict():
+    base = dict(id='AC1', latitude=40, longitude=-73, status='Landing', altitude=500,
+                timestamp='2026-11-16T12:00:00')
+    assert detect_conflicts(AircraftState(**base, emergency=True)) == ['emergency']
+    assert detect_conflicts(AircraftState(**base, emergency=False)) == []
+    # SQLite returns 0/1; None means not reported.
+    assert AircraftState(**base, emergency=1).emergency is True
+    assert AircraftState(**base).emergency is None
+    with pytest.raises(ValueError):
+        AircraftState(**base, emergency='yes')

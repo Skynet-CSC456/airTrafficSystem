@@ -107,7 +107,7 @@ class Application:
     def create_aircraft(self, payload):
         identifier(payload.get('id'), 'Aircraft ID')
         expected = {'id','latitude','longitude','altitude','status'}
-        if not expected <= payload.keys() <= expected | {'delay_hours', 'fuel_percent'}:
+        if not expected <= payload.keys() <= expected | {'delay_hours', 'fuel_percent', 'emergency'}:
             raise InputError('Provide id, latitude, longitude, altitude and status')
         with self.lock, closing(create_database(self.database)) as db:
             store = AircraftStore(db)
@@ -136,7 +136,7 @@ class Application:
             return asdict(store.get(state.id))
 
     def update_aircraft(self, aircraft_id, payload):
-        if not payload or set(payload)-{'latitude','longitude','altitude','status','delay_hours','fuel_percent'}:
+        if not payload or set(payload)-{'latitude','longitude','altitude','status','delay_hours','fuel_percent','emergency'}:
             raise InputError('Update latitude, longitude, altitude or status')
         with self.lock, closing(create_database(self.database)) as db:
             store = AircraftStore(db)
