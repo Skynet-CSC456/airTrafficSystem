@@ -1,6 +1,7 @@
 """End-to-end R3 HTTP behavior with real Radar, Tower, and Command workers."""
 
 import json
+from pathlib import Path
 from contextlib import closing
 from datetime import datetime
 from threading import Thread
@@ -28,7 +29,7 @@ def test_r3_emergency_lifecycle_priority_and_reassignment(tmp_path, monkeypatch)
 
     path = tmp_path / 'r3.sqlite'
     app = Application(path, tower_factory=tower_factory)
-    server = make_server(app, port=0)
+    server = make_server(app, port=0, frontend=Path(__file__).resolve().parents[2] / "frontend/command/public")
     runtime = Runtime(app, interval=.02, separation_r2=True).start()
     thread = Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -70,14 +71,26 @@ def test_r3_emergency_lifecycle_priority_and_reassignment(tmp_path, monkeypatch)
         for name, latitude in [('A', 10), ('B', 20), ('C', 30), ('ORD', 40)]:
             aircraft(name, latitude, status='Landing')
         eventually(lambda s: queue(s) == ['A', 'B', 'C', 'ORD'])
+        with urlopen(Request(f'http://127.0.0.1:{server.server_port}/radar_sound/radar_sound.mp3',
+                             headers={'Range': 'bytes=0-1'}), timeout=3) as response:
+            assert response.status == 206
+            assert response.headers['Content-Type'] == 'audio/mpeg'
+            assert response.headers['Content-Range'].startswith('bytes 0-1/')
+            assert len(response.read()) == 2
+
         request('conflict-mode', {'mode': 'demo'})
-        aircraft('URGENT', 50)
-        first = request('emergencies', {'aircraft_id': 'URGENT', 'reason': 'hijacking'})
-        first_id = first['event_id']
-        pending = eventually(lambda s: alert(s, 'emergency', first_id))
+        aircraft('ORDINARY', 60)
+        assert not decision(request('state'), 'ORDINARY', 'landing')
+        aircraft('URGENT', 50, emergency_reason='hijacking')
+        pending = eventually(lambda s: queue(s) == ['URGENT', 'A', 'B', 'C', 'ORD']
+                             and any(e['message_type'] == 'emergency' for e in s['alert_events']))
+        emergency, = [e for e in pending['alert_events'] if e['message_type'] == 'emergency']
+        first_id = emergency['metadata']['event_id']
         assert alert(pending, 'emergency', first_id)['metadata']['severity'] == 0
         assert not alert(pending, 'emergency_resolved', first_id)
-        assert not decision(pending, 'URGENT', 'landing')
+        urgent = next(a for a in pending['aircraft'] if a['id'] == 'URGENT')
+        assert urgent['flight'] is None
+        assert decision(pending, 'URGENT', 'landing')['outcome'] == 'queued'
         assert next(a for a in pending['aircraft'] if a['id'] == 'URGENT')['status'] == 'Airborne'
         action, = [e['metadata'] for e in pending['events'] if e['message_type'] == 'emergency_priority_applied']
         assert action['request_id'] is None
@@ -92,7 +105,7 @@ def test_r3_emergency_lifecycle_priority_and_reassignment(tmp_path, monkeypatch)
         older = request('emergencies', {'aircraft_id': 'C', 'reason': 'sick_passenger'})
         normal = eventually(lambda s: alert(s, 'emergency_resolved', older['event_id']))
         assert time() < action['radar_ready_at']
-        assert queue(normal) == ['C', 'A', 'B', 'ORD']
+        assert queue(normal) == ['C', 'URGENT', 'A', 'B', 'ORD']
         assert not alert(normal, 'emergency_resolved', first_id)
 
         complete = eventually(lambda s: alert(s, 'emergency_resolved', first_id))
@@ -101,15 +114,17 @@ def test_r3_emergency_lifecycle_priority_and_reassignment(tmp_path, monkeypatch)
                          and e['metadata']['event_id'] == first_id]
         assert confirmation['status'] == 'processed'
         assert datetime.fromisoformat(confirmation['metadata']['timestamp']).timestamp() >= action['radar_ready_at']
-        assert not decision(complete, 'URGENT', 'landing')
-        request('requests', {'aircraft_id': 'URGENT', 'operation': 'landing', 'request_id': 'urgent-landing'})
-        eventually(lambda s: queue(s) == ['C', 'URGENT', 'A', 'B', 'ORD'])
-
-        newest = request('emergencies', {'aircraft_id': 'B', 'reason': 'hijacking'})
-        eventually(lambda s: queue(s) == ['B', 'C', 'URGENT', 'A', 'ORD']
-                   and alert(s, 'emergency_resolved', newest['event_id']))
+        assert queue(complete) == ['C', 'URGENT', 'A', 'B', 'ORD']
+        queued_before = decision(complete, 'B', 'landing')['request_id']
+        request('aircraft/B', {'emergency_reason': 'hijacking', 'altitude': 750}, method='PATCH')
+        edited = eventually(lambda s: queue(s) == ['B', 'C', 'URGENT', 'A', 'ORD']
+                            and any(e['message_type'] == 'emergency_resolved'
+                                    and e['metadata']['aircraft_id'] == 'B' for e in s['alert_events']))
+        assert decision(edited, 'B', 'landing')['request_id'] == queued_before
+        request('aircraft/B', {'altitude': 800}, method='PATCH')
         with app.lock, closing(create_database(path)) as db:
-            db.send_message(Team.RADAR, Team.TOWER, 'repeat', message_type='emergency', metadata=older)
+            db.send_message(Team.RADAR, Team.TOWER, 'repeat', message_type='emergency',
+                            metadata={k:v for k,v in older.items() if k != 'request_id'})
         request('aircraft/ORD', {'fuel_percent': 10}, method='PATCH')
         mixed = eventually(lambda s: queue(s) == ['B', 'C', 'URGENT', 'ORD', 'A']
                            and any(e['message_type'] == 'conflict_resolved' for e in s['alert_events']))
@@ -130,6 +145,12 @@ def test_r3_emergency_lifecycle_priority_and_reassignment(tmp_path, monkeypatch)
         reassigned = eventually(lambda s: decision(s, 'B', 'landing').get('outcome') == 'cleared')
         assert decision(reassigned, 'B', 'landing')['runway_id'] == 'R1'
         assert queue(reassigned) == ['C', 'URGENT', 'ORD', 'A']
+        assert sum(e['message_type'] == 'runway_request' and e['metadata'].get('aircraft_id') == 'URGENT'
+                   for e in reassigned['events']) == 1
+        aircraft('LANDING-E', 70, status='Landing', emergency_reason='sick_passenger')
+        landing = eventually(lambda s: queue(s)[0] == 'LANDING-E')
+        assert sum(e['message_type'] == 'runway_request' and e['metadata'].get('aircraft_id') == 'LANDING-E'
+                   for e in landing['events']) == 1
     finally:
         server.shutdown()
         server.server_close()

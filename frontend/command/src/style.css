@@ -36,3 +36,15 @@
 
 .command-alert.severity-0 { border-color: #fc4552; color: #ffc1c7; }
 .heading-alert-item.severity-0 { border-left: 5px solid #fc4552; color: #ffc1c7; }
+
+.actions .emergency-quick-report {
+  width: auto;
+  max-width: 100%;
+  padding: 10px 14px;
+  font: inherit;
+  font-size: 16px;
+  line-height: normal;
+  border-radius: 4px;
+  cursor: pointer;
+}
+.actions .emergency-quick-report:disabled { opacity: .45; cursor: default; }

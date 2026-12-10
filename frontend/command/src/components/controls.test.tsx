@@ -189,3 +189,34 @@ it('reports either emergency through the aircraft control independently of landi
   expect(land).not.toHaveBeenCalled();
   expect(screen.getByRole('combobox', {name:'Report emergency for P'})).toBeDisabled();
 });
+
+it('includes the selected emergency in the aircraft creation transaction', async () => {
+  const create = vi.spyOn(api, 'createAircraft').mockResolvedValue(aircraft);
+  const report = vi.spyOn(api, 'emergency').mockResolvedValue({});
+  render(<AircraftForm airport={airport} busy={false} execute={execute}/>);
+  expect(screen.getByRole('combobox', {name:'Emergency'})).toBeDisabled();
+  await userEvent.type(screen.getByLabelText('Aircraft ID'), 'E-LANDING');
+  await userEvent.selectOptions(screen.getByLabelText('Flight status'), 'Landing');
+  const emergency = screen.getByRole('combobox', {name:'Emergency'});
+  await userEvent.selectOptions(emergency, 'hijacking');
+  await userEvent.click(screen.getByRole('button', {name:'Add aircraft'}));
+  expect(create).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    id:'E-LANDING', status:'Landing', emergency_reason:'hijacking',
+  }));
+  expect(report).not.toHaveBeenCalled();
+  expect(emergency).toHaveValue('');
+});
+
+it('reports an explicitly selected edit once and keeps unrelated saves clear of emergency reports', async () => {
+  const update = vi.spyOn(api, 'updateAircraft').mockResolvedValue(aircraft);
+  render(<AircraftTable aircraft={[aircraft]} busy={false} execute={execute}/>);
+  await userEvent.click(screen.getByRole('button', {name:'Edit A'}));
+  const emergency = screen.getByRole('combobox', {name:'Update emergency'});
+  await userEvent.selectOptions(emergency, 'sick_passenger');
+  const save = screen.getByRole('button', {name:'Save aircraft update'});
+  await userEvent.click(save);
+  expect(update).toHaveBeenNthCalledWith(1, 'A', expect.objectContaining({emergency_reason:'sick_passenger'}));
+  expect(emergency).toHaveValue('');
+  await userEvent.click(save);
+  expect(update.mock.calls[1]?.[1]).not.toHaveProperty('emergency_reason');
+});

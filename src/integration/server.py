@@ -2,6 +2,7 @@
 import argparse
 import json
 import mimetypes
+import re
 import sqlite3
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -38,9 +39,34 @@ def make_server(app, host='127.0.0.1', port=8765, frontend=None):
             if path == '/': file = assets/'index.html'
             if not file.is_file():
                 self.json_response(404,{'error':'Asset not found; build the frontend first'});return
-            data=file.read_bytes();self.send_response(200)
-            self.send_header('Content-Type',mimetypes.guess_type(file)[0] or 'application/octet-stream')
-            self.send_header('Content-Length',str(len(data)));self.end_headers();self.wfile.write(data)
+            data = file.read_bytes()
+            total = len(data)
+            byte_range = self.headers.get('Range') if file.suffix == '.mp3' else None
+            if byte_range:
+                match = re.fullmatch(r'bytes=(\d*)-(\d*)', byte_range)
+                start, end = total, total - 1
+                if match and match[1]:
+                    start = int(match[1])
+                    end = min(int(match[2]), end) if match[2] else end
+                elif match and match[2]:
+                    start = max(0, total - int(match[2]))
+                if start > end:
+                    self.send_response(416)
+                    self.send_header('Content-Range', f'bytes */{total}')
+                    self.send_header('Content-Length', '0')
+                    self.end_headers()
+                    return
+                self.send_response(206)
+                self.send_header('Content-Range', f'bytes {start}-{end}/{total}')
+                data = data[start:end + 1]
+            else:
+                self.send_response(200)
+            if file.suffix == '.mp3':
+                self.send_header('Accept-Ranges', 'bytes')
+            self.send_header('Content-Type', mimetypes.guess_type(file)[0] or 'application/octet-stream')
+            self.send_header('Content-Length', str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
 
         def do_POST(self):
             self.mutate()
