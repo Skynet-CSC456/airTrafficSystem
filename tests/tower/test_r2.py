@@ -381,7 +381,7 @@ def test_rejected_correction_retries_are_bounded_for_unchanged_tracks(system, mo
     assert len(messages(db, Team.COMMAND, 'unsafe_separation_resolved')) == 1
 
 
-def test_active_separation_alert_ends_on_departure_without_radar_confirmation(system):
+def test_active_separation_alert_waits_for_radar_confirmation_after_departure(system):
     db, tower, store, clock, _ = system
     plane(store, 'S1', parked=True)
     tower.park_aircraft('S1', 'JFK')
@@ -395,10 +395,15 @@ def test_active_separation_alert_ends_on_departure_without_radar_confirmation(sy
     tower.complete_request('depart-S1')
     tower.evaluate_separation()
     tower.evaluate_separation()
-    ended, = messages(db, Team.COMMAND, 'unsafe_separation_ended')
-    assert ended.metadata['conflict_id'] == alert.metadata['conflict_id']
-    assert ended.metadata['active'] is False
-    assert not messages(db, Team.COMMAND, 'unsafe_separation_resolved')
+
+    # Departure alone must not silence Command. Radar owns the resolved signal.
+    assert not messages(db, Team.COMMAND, 'unsafe_separation_ended', 'unsafe_separation_resolved')
+    active = [
+        row['payload'] for row in db.list_shared_state(category='tower_r2_separation')
+        if row['payload']['conflict_id'] == alert.metadata['conflict_id']
+    ]
+    assert len(active) == 1
+    assert active[0]['active'] is True
     assert tower.get_decision('depart-S1')['outcome'] == 'cleared'
 
 

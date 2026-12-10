@@ -8,7 +8,7 @@ from pathlib import Path
 from urllib.parse import urlsplit, unquote
 from src.integration.application import Application, InputError
 from src.integration.runtime import Runtime
-from src.tower.r2 import TowerR2Service
+from src.tower.r3 import TowerR3Service
 
 
 def make_server(app, host='127.0.0.1', port=8765, frontend=None):
@@ -97,7 +97,7 @@ def main():
     parser.add_argument('--separation-r2',action=argparse.BooleanOptionalAction,default=True,
                         help='Enable Tower/Radar unsafe-separation detection (use --no-separation-r2 to disable)')
     args=parser.parse_args()
-    options = {"tower_factory": TowerR2Service} if args.separation_r2 else {}
+    options = {"tower_factory": TowerR3Service} if args.separation_r2 else {}
     app=Application(args.database, **options)
     # Hold remains an internal test fixture; the normal UI always runs operations.
     app.hold({'enabled':False})

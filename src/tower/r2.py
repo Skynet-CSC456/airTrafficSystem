@@ -90,6 +90,10 @@ class TowerR2Service(OccupancyTowerService):
                     completed.append(super().complete_request(request_id))
             return completed
 
+    def _emergency_request_ids(self):
+        """Requests holding emergency priority; R3 supplies them."""
+        return set()
+
     def _prioritize(self, decision, event):
         """REQ-TWR-010: apply one nonemergency priority increase to the real queue."""
         if event['reason'] not in DELAY_ADVANCES:
@@ -101,9 +105,12 @@ class TowerR2Service(OccupancyTowerService):
         response = {key: event[key] for key in ('event_id', 'request_id', 'aircraft_id', 'reason', 'timestamp')}
         change = advance - previous
         send_r2_message(self._db, Team.COMMAND, 'conflict', 'Conflict', {**response, 'severity': 2})
-        if change > 0:
+        emergencies = self._emergency_request_ids()
+        # An emergency is already at the front; others stop behind the last emergency (REQ-TWR-013).
+        if change > 0 and event['request_id'] not in emergencies:
             request_ids = [row['request_id'] for row in self._requests.queued_rows(decision['airport_id'])]
-            order = advance_in_queue(request_ids, event['request_id'], change)
+            order = advance_in_queue(request_ids, event['request_id'], change,
+                                     floor=sum(item in emergencies for item in request_ids))
             self._requests.save_order(order, event['request_id'], advance)
             self._promote(decision['airport_id'])
         applied = {**response, 'timestamp': datetime.now(timezone.utc).isoformat()}
@@ -186,8 +193,6 @@ class TowerR2Service(OccupancyTowerService):
             # Radar may retain historical departing tracks or remove them after
             # completion. A currently active track with a reused ID stays eligible.
             departed = completed - {state.id for state in tracks if state.status != 'Departing'}
-            landed = self._requests.confirmed_aircraft('landing').intersection(
-                state.id for state in tracks if state.status == 'Parked' and state.altitude == 0)
             aircraft = sorted((state for state in tracks if state.id not in departed
                                and current_airborne(state, now, self._max_track_age)),
                               key=lambda state: state.id)
@@ -195,15 +200,9 @@ class TowerR2Service(OccupancyTowerService):
             pending = {}
             for row in self._db.list_shared_state(category='tower_r2_separation'):
                 previous = row['payload']
-                pair = previous['aircraft_ids']
-                if previous['active'] and (departed.intersection(pair) or landed.intersection(pair)):
-                    previous['active'] = False
-                    reason = 'aircraft_departed' if departed.intersection(pair) else 'aircraft_landed'
-                    self._db.upsert_shared_state(row['key'], previous, category='tower_r2_separation')
-                    send_r2_message(self._db, Team.COMMAND, 'unsafe_separation_ended',
-                                    'Unsafe separation alert ended: ' + reason.replace('_', ' '),
-                                    {**{key: previous[key] for key in ('conflict_id', 'aircraft_ids', 'severity', 'active')},
-                                     'ended_reason': reason})
+                # Professor clarification: Tower never closes an active alert merely
+                # because an aircraft landed or departed. Command alerting stops only
+                # after Radar sends the matching unsafe_separation_resolved message.
                 order = previous.get('instruction')
                 if order and order['aircraft_id'] in by_id:
                     moving = by_id[order['aircraft_id']]

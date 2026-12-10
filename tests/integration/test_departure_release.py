@@ -74,7 +74,7 @@ def test_departure_release_promotes_arrival_without_separation_from_departed_tra
         assert AircraftStore(db).get('S1').status == 'Departing'
 
 
-def test_overlapping_landings_end_only_pairs_with_confirmed_grounded_tracks(tmp_path, monkeypatch):
+def test_overlapping_landings_keep_alerts_active_until_radar_resolves(tmp_path, monkeypatch):
     monkeypatch.setattr(Lifecycle, 'duration', 0)
     now = time()
     app = Application(tmp_path / 'landings.sqlite', tower_factory=lambda db: TowerR2Service(db, clock=lambda: now))
@@ -96,23 +96,21 @@ def test_overlapping_landings_end_only_pairs_with_confirmed_grounded_tracks(tmp_
         plans = {name: app.begin(f'request-{name}') for name in ('A', 'B', 'C')}
         assert len({plan['runway_id'] for plan in plans.values()}) == 3
 
-        for name, expected_pairs in (
-                ('A', {('A', 'B'), ('A', 'C')}),
-                ('B', set(alerts)),
-                ('C', set(alerts))):
-            # The integrated Radar completion writes Parked and commits Tower's
-            # completion report; the 30-second runway hold has not elapsed.
+        for name in ('A', 'B', 'C'):
+            # Landing/parking alone must not stop Command alerting. Professor
+            # Garrow clarified that only Radar's matching Resolved message closes it.
             assert app.complete(f'request-{name}')['outcome'] == 'cleared'
             assert AircraftStore(db).get(name).status == 'Parked'
             runtime._tower_cycle(db)
             consume(db, Team.COMMAND)
             events = app.snapshot()['alert_events']
-            ended = [event['metadata'] for event in events if event['message_type'] == 'unsafe_separation_ended']
-            assert {tuple(item['aircraft_ids']) for item in ended} == expected_pairs
-            assert len(ended) == len(expected_pairs)
-            assert all(item['ended_reason'] == 'aircraft_landed' for item in ended)
-            assert all(item['conflict_id'] == alerts[tuple(item['aircraft_ids'])] for item in ended)
+            assert not any(event['message_type'] == 'unsafe_separation_ended' for event in events)
             assert not any(event['message_type'] == 'unsafe_separation_resolved' for event in events)
+            active = {
+                tuple(event['metadata']['aircraft_ids']): event['metadata']['conflict_id']
+                for event in events if event['message_type'] == 'unsafe_separation'
+            }
+            assert active == alerts
 
         runtime._radar_cycle(db)  # Late corrections are stale against the persisted parked tracks.
         runtime._tower_cycle(db)

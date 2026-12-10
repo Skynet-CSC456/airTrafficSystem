@@ -28,7 +28,8 @@ def consume(db, team, *, limit=100):
     if team not in (Team.RADAR, Team.COMMAND):
         raise ValueError('Only Radar and Command are integration consumers')
     alerts = {'unsafe_separation': 'conflict_id', 'unsafe_separation_resolved': 'conflict_id',
-              'unsafe_separation_ended': 'conflict_id', 'conflict': 'event_id', 'conflict_resolved': 'event_id'}
+              'unsafe_separation_ended': 'conflict_id', 'conflict': 'event_id', 'conflict_resolved': 'event_id',
+              'emergency': 'event_id', 'emergency_resolved': 'event_id'}
     types = RESPONSE_TYPES + tuple(alerts) if team == Team.COMMAND else RESPONSE_TYPES
     placeholders = ','.join('?' for _ in types)
     count = 0
