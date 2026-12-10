@@ -140,3 +140,37 @@ it.each(['','-1','abc','Infinity','1e999'])('rejects invalid Add Aircraft altitu
   expect(screen.getByRole('alert')).toHaveTextContent(/altitude/i);
   expect(create).not.toHaveBeenCalled();
 });
+
+it('drops an old correction overlay after landing and uses the runway position for departure', () => {
+  const initial = { latitude: 40.654, longitude: -73.78 };
+  const corrected = { latitude: 40.657, longitude: -73.775 };
+  const touchdown = { latitude: 40.6353, longitude: -73.783 };
+  const approach = { ...aircraft, ...initial };
+  const parked: Aircraft = { ...aircraft, ...touchdown, status:'Parked', altitude:0, classification:'inside' };
+  const { container, rerender } = render(<AirportMap airport={airport} aircraft={[approach]}/>);
+  const marker = () => container.querySelector('[data-aircraft="A"]')?.getAttribute('transform');
+  const initialMarker = marker();
+  rerender(<AirportMap airport={airport} aircraft={[{ ...approach, ...corrected }]} now={0}/>);
+  expect(marker()).toBe(initialMarker); // The correction overlay is still running.
+  rerender(<AirportMap airport={airport} aircraft={[{ ...approach, ...corrected }]} positions={{ A:touchdown }}/>);
+  const landingEnd = marker();
+  expect(landingEnd).not.toBe(initialMarker);
+  rerender(<AirportMap airport={airport} aircraft={[parked]} />);
+  expect(marker()).toBe(landingEnd);
+  rerender(<AirportMap airport={airport} aircraft={[{ ...parked }]} positions={{ A:touchdown }}/>);
+  expect(marker()).toBe(landingEnd);
+});
+
+it('counts down the reported release and follows the backend owner at the deadline', () => {
+  const releasing = { ...airport.runways[0], release_eligible_at: 130 };
+  const { rerender } = render(<RunwayPanel runways={[releasing]} now={109900} busy={false} execute={execute}/>);
+  expect(screen.getByText('Clearing').closest('.runway')).toHaveClass('clearing');
+  expect(screen.getByText('Release eligible in 21s')).toBeInTheDocument();
+  rerender(<RunwayPanel runways={[releasing]} now={130001} busy={false} execute={execute}/>);
+  expect(screen.getByText('Awaiting Tower release')).toBeInTheDocument();
+  expect(screen.queryByText('Available')).not.toBeInTheDocument();
+  rerender(<RunwayPanel runways={[{ ...releasing, aircraft_id:'NEXT', release_eligible_at:null }]} now={130001} busy={false} execute={execute}/>);
+  expect(screen.getByText('Occupied')).toBeInTheDocument();
+  expect(screen.getByText('NEXT').closest('.runway')).toHaveClass('occupied');
+  expect(screen.queryByText('Clearing')).not.toBeInTheDocument();
+});

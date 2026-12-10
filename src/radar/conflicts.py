@@ -7,11 +7,11 @@ Radar detects non-emergency conflicts from each aircraft's reported data:
 - fuel below LOW_FUEL_PERCENT -> ``low_fuel``
 
 While an aircraft's landing request is queued at Tower, Radar sends a version-1
-``conflict`` message for each open conflict every second until Tower answers
-with ``conflict_resolved`` (REQ-TWR-010). Every repeat of one conflict carries
+``conflict`` message for each open conflict every second until Tower sends
+``conflict_priority_applied`` (REQ-TWR-010). Every repeat of one conflict carries
 the same ``event_id``, so Tower applies it once. Radar then records the
-conflict as resolved and stops sending. If Tower rejects the conflict
-(``tower_r2_rejected``), Radar stops sending it too. A conflict is raised again
+conflict as resolved, confirms it to Tower, and stops sending. If Tower rejects
+the conflict (``tower_r2_rejected``), Radar stops sending it too. A conflict is raised again
 only after its condition clears and returns, when lateness escalates, or for a
 new request.
 """
@@ -26,6 +26,7 @@ from src.radar.aircraft import AircraftState, AircraftStore
 from src.radar.tower_inbox import send_to_tower, unprocessed_tower_messages
 
 CONFLICT_TYPE = "conflict"
+PRIORITY_APPLIED_TYPE = "conflict_priority_applied"
 RESOLVED_TYPE = "conflict_resolved"
 REJECTED_TYPE = "tower_r2_rejected"
 DELAY_2H = "delay_2h"
@@ -129,17 +130,34 @@ def send_conflict_signals(db: MessageDatabase, *, now: datetime | None = None) -
 def process_conflict_resolutions(db: MessageDatabase, *, now: datetime | None = None) -> list[tuple[str, str]]:
     """REQ-RAD-008: record Tower's replies to conflicts and stop sending those conflicts.
 
-    ``conflict_resolved`` marks the matching conflict (same event ID) resolved;
+    A priority instruction confirms the matching conflict back to Tower.
+    Legacy ``conflict_resolved`` replies still stop recurring signals.
     ``tower_r2_rejected`` for one of a conflict's messages marks it rejected.
-    Returns the (aircraft_id, reason) pairs newly resolved or rejected. Replies
-    for conflicts Radar is not signalling are ignored.
+    Returns the (aircraft_id, reason) pairs newly resolved or rejected in Radar's tracking state.
     """
-    now = now or datetime.now(timezone.utc)
     with db.transaction():
+        now = now or datetime.now(timezone.utc)
         records = {row["key"]: row["payload"] for row in db.list_shared_state(category=CONFLICT_CATEGORY)}
         changed = []
-        for _, message_type, metadata in unprocessed_tower_messages(db, REPLIES_PROCESSED_KEY, (RESOLVED_TYPE, REJECTED_TYPE)):
-            if message_type == RESOLVED_TYPE:
+        for _, message_type, metadata in unprocessed_tower_messages(
+                db, REPLIES_PROCESSED_KEY, (PRIORITY_APPLIED_TYPE, RESOLVED_TYPE, REJECTED_TYPE), now=now
+        ):
+            if message_type == PRIORITY_APPLIED_TYPE:
+                fields = ('event_id', 'request_id', 'aircraft_id', 'reason')
+                if type(metadata.get('schema_version')) is not int or metadata['schema_version'] != 1 or not all(
+                    isinstance(metadata.get(field), str) and metadata[field].strip() == metadata[field]
+                    and metadata[field] for field in fields
+                ):
+                    continue
+                # A queued request can leave the queue before this reply is consumed.
+                # Confirm receipt of the committed action even if tracking has ended.
+                send_to_tower(db, RESOLVED_TYPE, 'Conflict Resolved',
+                              {field: metadata[field] for field in fields}, now=now)
+                match = next((key for key, record in records.items()
+                              if record['status'] == 'active'
+                              and all(record[field] == metadata[field] for field in fields)), None)
+                update = {"status": "resolved", "resolved_at": now.isoformat()}
+            elif message_type == RESOLVED_TYPE:
                 match = next((key for key, record in records.items()
                               if record["status"] == "active" and record["event_id"] == metadata.get("event_id")), None)
                 update = {"status": "resolved", "resolved_at": now.isoformat()}

@@ -3,6 +3,7 @@
 import json
 import math
 from dataclasses import replace
+from datetime import datetime, timezone
 from itertools import combinations
 from time import time
 from uuid import uuid4
@@ -42,6 +43,9 @@ class TowerR2Service(OccupancyTowerService):
     def release_eligible_at(self, request_id):
         """Unix timestamp of the earliest eligible completion for an R2 assignment."""
         return self._requests.release_deadline(request_id)
+
+    def pending_release_deadlines(self):
+        return self._requests.pending_release_deadlines()
 
     def _matches_completion(self, decision):
         aircraft = self._aircraft.get(decision['aircraft_id'])
@@ -96,19 +100,61 @@ class TowerR2Service(OccupancyTowerService):
         previous = self._requests.advance_for(event['request_id'])
         response = {key: event[key] for key in ('event_id', 'request_id', 'aircraft_id', 'reason', 'timestamp')}
         change = advance - previous
+        send_r2_message(self._db, Team.COMMAND, 'conflict', 'Conflict', {**response, 'severity': 2})
         if change > 0:
             request_ids = [row['request_id'] for row in self._requests.queued_rows(decision['airport_id'])]
             order = advance_in_queue(request_ids, event['request_id'], change)
-            send_r2_message(self._db, Team.COMMAND, 'conflict', 'Conflict', {**response, 'severity': 2})
             self._requests.save_order(order, event['request_id'], advance)
             self._promote(decision['airport_id'])
+        applied = {**response, 'timestamp': datetime.now(timezone.utc).isoformat()}
+        self._db.upsert_shared_state('tower_r2_conflict:' + event['event_id'],
+                                     {**applied, 'active': True}, category='tower_r2_conflict')
+        send_r2_message(self._db, Team.RADAR, 'conflict_priority_applied', 'Conflict priority applied', applied)
+
+    def _confirm_priority(self, event):
+        key = 'tower_r2_conflict:' + event['event_id']
+        row = self._db.get_shared_state(key)
+        fields = ('event_id', 'request_id', 'aircraft_id', 'reason')
+        if row is None or any(row['payload'][field] != event[field] for field in fields):
+            raise ValueError('Radar confirmation does not match a Tower priority action')
+        pending = row['payload']
+        if datetime.fromisoformat(event['timestamp']) < datetime.fromisoformat(pending['timestamp']):
+            raise ValueError('Radar confirmation predates the Tower priority action')
+        if pending['active']:
+            self._db.upsert_shared_state(key, {**pending, 'active': False}, category='tower_r2_conflict')
             send_r2_message(self._db, Team.COMMAND, 'conflict_resolved', 'Conflict Resolved',
-                            {**response, 'severity': 2})
-        send_r2_message(self._db, Team.RADAR, 'conflict_resolved', 'Conflict Resolved', response)
+                            {**{field: event[field] for field in fields},
+                             'timestamp': event['timestamp'], 'severity': 2})
+
+    def _confirm_separation(self, event):
+        for row in self._db.list_shared_state(category='tower_r2_separation'):
+            alert = row['payload']
+            order = alert.get('instruction')
+            if not order or order['conflict_id'] != event['conflict_id']:
+                continue
+            aircraft_id = order['aircraft_id']
+            if event['event_id'] != f"separation-{order['correction_id']}-{aircraft_id}":
+                return
+            track = self._aircraft.get(aircraft_id)
+            if (track is None or track.timestamp <= order['observed_at']
+                    or (track.latitude, track.longitude) != (order['latitude'], order['longitude'])):
+                return
+            alert.pop('instruction')
+            self._db.upsert_shared_state(row['key'], alert, category='tower_r2_separation')
+            # A single move may make several pairs safe. Each pair retains its
+            # own alert ID and must include the aircraft Radar actually moved.
+            self.evaluate_separation(confirmation=order)
+            return
 
     def apply_event(self, event):
         """Apply a decoded event once, even across different SQLite message IDs."""
         with self._db.transaction():
+            if event['type'] == 'conflict_resolved':
+                self._confirm_priority(event)
+                return
+            if event['type'] == 'unsafe_separation_resolved':
+                self._confirm_separation(event)
+                return
             if not self._requests.record_event(event):
                 return
             if event['type'] == 'separation_correction_rejected':
@@ -121,9 +167,6 @@ class TowerR2Service(OccupancyTowerService):
                         self._db.upsert_shared_state(row['key'], alert, category='tower_r2_separation')
                         break
                 return
-            if event['type'] == 'unsafe_separation_resolved':
-                self.evaluate_separation(conflict_id=event['conflict_id'])
-                return
             decision = self.get_decision(event['request_id'])
             if decision is None or decision['aircraft_id'] != event['aircraft_id']:
                 raise ValueError('R2 request does not belong to this aircraft')
@@ -134,21 +177,38 @@ class TowerR2Service(OccupancyTowerService):
             else:
                 self.complete_request(event['request_id'])
 
-    def evaluate_separation(self, *, conflict_id=None):
+    def evaluate_separation(self, *, confirmation=None):
         """REQ-TWR-011: evaluate Radar tracks and publish state transitions."""
         with self._db.transaction():
             now = self._clock()
-            aircraft = sorted((state for state in self._aircraft.list()
-                               if current_airborne(state, now, self._max_track_age)),
+            completed = self._requests.confirmed_aircraft('departure')
+            tracks = self._aircraft.list()
+            # Radar may retain historical departing tracks or remove them after
+            # completion. A currently active track with a reused ID stays eligible.
+            departed = completed - {state.id for state in tracks if state.status != 'Departing'}
+            landed = self._requests.confirmed_aircraft('landing').intersection(
+                state.id for state in tracks if state.status == 'Parked' and state.altitude == 0)
+            aircraft = sorted((state for state in tracks if state.id not in departed
+                               and current_airborne(state, now, self._max_track_age)),
                               key=lambda state: state.id)
             by_id = {state.id: state for state in aircraft}
             pending = {}
             for row in self._db.list_shared_state(category='tower_r2_separation'):
                 previous = row['payload']
+                pair = previous['aircraft_ids']
+                if previous['active'] and (departed.intersection(pair) or landed.intersection(pair)):
+                    previous['active'] = False
+                    reason = 'aircraft_departed' if departed.intersection(pair) else 'aircraft_landed'
+                    self._db.upsert_shared_state(row['key'], previous, category='tower_r2_separation')
+                    send_r2_message(self._db, Team.COMMAND, 'unsafe_separation_ended',
+                                    'Unsafe separation alert ended: ' + reason.replace('_', ' '),
+                                    {**{key: previous[key] for key in ('conflict_id', 'aircraft_ids', 'severity', 'active')},
+                                     'ended_reason': reason})
                 order = previous.get('instruction')
                 if order and order['aircraft_id'] in by_id:
                     moving = by_id[order['aircraft_id']]
-                    if moving.timestamp == order['observed_at']:
+                    if (moving.timestamp == order['observed_at']
+                            or (moving.latitude, moving.longitude) == (order['latitude'], order['longitude'])):
                         pending[moving.id] = replace(moving, latitude=order['latitude'],
                                                      longitude=order['longitude'])
 
@@ -156,11 +216,13 @@ class TowerR2Service(OccupancyTowerService):
                 key = 'tower_r2_separation:' + json.dumps([left.id, right.id])
                 existing = self._db.get_shared_state(key)
                 alert = existing['payload'] if existing else {}
-                if conflict_id is not None and alert.get('conflict_id') != conflict_id:
+                if confirmation and confirmation['aircraft_id'] not in (left.id, right.id):
                     continue
                 unsafe = unsafe_separation(left, right)
                 was_active = alert.get('active', False)
-                if not unsafe and not was_active:
+                if not unsafe and (not was_active or not confirmation):
+                    continue
+                if unsafe and confirmation:
                     continue
                 if unsafe and was_active:
                     payload = alert
@@ -173,15 +235,15 @@ class TowerR2Service(OccupancyTowerService):
                         'observation_timestamps': [left.timestamp, right.timestamp],
                         'severity': 1, 'active': unsafe,
                     }
+                    if confirmation:
+                        payload['correction_id'] = confirmation['correction_id']
                     # Preserve a still-pending instruction until Radar consumes it or
                     # the referenced observation advances.
                     previous_order = alert.get('instruction')
                     if previous_order and previous_order['aircraft_id'] in pending:
                         payload['instruction'] = previous_order
                 instruction = None
-                acknowledged = payload.get('acknowledged', False) is True
-                if (unsafe and acknowledged and conflict_id is None
-                        and left.id not in pending and right.id not in pending):
+                if unsafe and left.id not in pending and right.id not in pending:
                     instruction = self._plan_separation_correction(left, right, aircraft, pending, payload)
                 if unsafe != was_active:
                     message_type = 'unsafe_separation' if unsafe else 'unsafe_separation_resolved'

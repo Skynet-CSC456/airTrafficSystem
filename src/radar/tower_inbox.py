@@ -29,13 +29,23 @@ def send_to_tower(db: MessageDatabase, message_type: str, content: str, fields: 
     return db.send_message(Team.RADAR, Team.TOWER, content, message_type=message_type, metadata=metadata)
 
 
-def unprocessed_tower_messages(db: MessageDatabase, processed_key: str, message_types: tuple[str, ...]) -> Iterator[tuple[int, str, dict]]:
+def unprocessed_tower_messages(db: MessageDatabase, processed_key: str, message_types: tuple[str, ...],
+                               *, now: datetime | None = None) -> Iterator[tuple[int, str, dict]]:
     """Yield (message_id, message_type, metadata) for Tower messages to Radar not yet processed.
 
     Oldest first, only the given message types. The processed-through ID
-    advances as each message is yielded, so a message is handed out once even if
-    the caller skips it.
+    advances as messages are scanned. Future messages are deferred durably so
+    newer, immediately eligible work can proceed. Consume inside a transaction.
     """
+    deferred_category = processed_key + ':deferred'
+    clock = (now or datetime.now(timezone.utc)).timestamp()
+    deferred = db.list_shared_state(category=deferred_category)
+    for item in sorted(deferred, key=lambda row: row['payload']['message_id']):
+        message = item['payload']
+        if message['metadata']['radar_ready_at'] <= clock:
+            db.connection.execute('DELETE FROM shared_state WHERE key=?', (item['key'],))
+            yield message['message_id'], message['message_type'], message['metadata']
+
     record = db.get_shared_state(processed_key)
     processed_through = record["payload"]["message_id"] if record else 0
     placeholders = ", ".join("?" * len(message_types))
@@ -54,4 +64,11 @@ def unprocessed_tower_messages(db: MessageDatabase, processed_key: str, message_
         except (TypeError, ValueError):
             metadata = {}
         db.upsert_shared_state(processed_key, {"message_id": row["id"]}, category="radar")
-        yield row["id"], row["message_type"], metadata if isinstance(metadata, dict) else {}
+        metadata = metadata if isinstance(metadata, dict) else {}
+        due = metadata.get('radar_ready_at')
+        if type(due) in (int, float) and due > clock:
+            db.upsert_shared_state(f"{deferred_category}:{row['id']}", {
+                'message_id': row['id'], 'message_type': row['message_type'], 'metadata': metadata,
+            }, category=deferred_category)
+            continue
+        yield row["id"], row["message_type"], metadata

@@ -33,14 +33,6 @@ class Tower:
     def messages_to(self, team, message_type):
         return [m for m in self.db.receive_messages(team, limit=10_000) if m.message_type == message_type]
 
-    def acknowledge_active_alerts(self):
-        with self.db.transaction():
-            for row in self.db.list_shared_state(category='tower_r2_separation'):
-                payload = row['payload']
-                if payload.get('active'):
-                    self.db.upsert_shared_state(row['key'], {**payload, 'acknowledged': True},
-                                                category='tower_r2_separation')
-
 
 @pytest.fixture
 def db():

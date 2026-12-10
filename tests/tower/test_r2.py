@@ -10,6 +10,7 @@ import pytest
 
 from src.db import Team, create_database
 from src.radar.aircraft import AircraftState, AircraftStore
+from src.radar.separation import process_unsafe_separation
 from src.tower._r2_policy import advance_in_queue, unsafe_separation
 from src.tower.r2 import TowerR2Service
 from src.tower.r2_worker import run_cycle
@@ -58,15 +59,6 @@ def messages(db, recipient, *types):
             if message.message_type in types]
 
 
-def acknowledge_active_alerts(db):
-    with db.transaction():
-        for row in db.list_shared_state(category='tower_r2_separation'):
-            payload = row['payload']
-            if payload.get('active'):
-                db.upsert_shared_state(row['key'], {**payload, 'acknowledged': True},
-                                       category='tower_r2_separation')
-
-
 def test_pure_queue_move_is_stable_and_clamps_at_front():
     assert advance_in_queue('ABCDE', 'D', 2) == list('ADBCE')
     assert advance_in_queue('ABC', 'B', 3) == list('BAC')
@@ -98,9 +90,9 @@ def test_priorities_apply_to_actual_fifo_and_do_not_stack(system):
         run_cycle(restarted, service)
         assert queue(service) == list('AEDBC')
     data = messages(db, Team.COMMAND, 'conflict', 'conflict_resolved')
-    assert [message.metadata['event_id'] for message in data] == ['D2', 'D2', 'D4', 'D4', 'EF', 'EF']
+    assert [message.metadata['event_id'] for message in data] == ['D2', 'D4', 'EF', 'E-lower', 'D4-repeat']
     assert all(message.metadata['severity'] == 2 for message in data)
-    assert [message.metadata['event_id'] for message in messages(db, Team.RADAR, 'conflict_resolved')].count('D4') == 1
+    assert [message.metadata['event_id'] for message in messages(db, Team.RADAR, 'conflict_priority_applied')].count('D4') == 1
 
 
 def test_assignment_deadline_survives_restart_and_gates_actual_promotion(system):
@@ -163,15 +155,15 @@ def test_landing_keeps_stationary_ownership_after_deadline(system):
 
 
 @pytest.mark.parametrize(('left', 'right', 'expected'), [
-    ((0, 0), (.0004, .0004), True),
-    ((0, 0), (.001, .001), False),
-    ((0, 0), (.0001, -.001), False),
-    ((40, -73), (40.0004, -73.0004), True),
-    ((40, -73), (40.0001, -72.999), False),
-    ((40, -73), (40.001, -73.001), False),
-    ((0, 179.9997), (0, -179.9997), True),
+    ((0, 0), (.09, .09), True),
+    ((0, 0), (.1, .01), False),
+    ((0, 0), (.01, -.1), False),
+    ((40, -73), (40.1, -73.01), False),
+    ((40, -73), (40.01, -72.9), False),
+    ((40, -73), (40.0999999999, -73.01), True),
+    ((0, 179.975), (0, -179.975), True),
     ((0, 179.95), (0, -179.95), False),
-    ((0, 180), (0, -179.9995), True),
+    ((0, 180), (0, -180), True),
 ])
 def test_separation_at_point_one_degree_on_either_axis(left, right, expected):
     def point(coordinates):
@@ -182,7 +174,7 @@ def test_separation_at_point_one_degree_on_either_axis(left, right, expected):
 def test_separation_alert_is_correlated_and_resolves_only_with_radar_data(system):
     db, tower, store, clock, _ = system
     plane(store, 'A', latitude=40, longitude=-73)
-    plane(store, 'B', latitude=40.0004, longitude=-73.0004)
+    plane(store, 'B', latitude=40.04, longitude=-73.04)
     run_cycle(db, tower)
     alert, = messages(db, Team.COMMAND, 'unsafe_separation')
     assert alert.metadata['aircraft_ids'] == ['A', 'B']
@@ -192,8 +184,9 @@ def test_separation_alert_is_correlated_and_resolves_only_with_radar_data(system
     assert len(messages(db, Team.COMMAND, 'unsafe_separation')) == 1
     assert not messages(db, Team.COMMAND, 'unsafe_separation_resolved')
     clock.now += 1
-    update(store, 'B', latitude=40.1)
-    send(db, 'unsafe_separation_resolved', 'resolved', conflict_id=alert.metadata['conflict_id'])
+    assert process_unsafe_separation(db, now=datetime.fromtimestamp(clock.now, timezone.utc)) == ['B']
+    tower.evaluate_separation()
+    assert not messages(db, Team.COMMAND, 'unsafe_separation_resolved')
     run_cycle(db, tower)
     resolved, = messages(db, Team.COMMAND, 'unsafe_separation_resolved')
     assert resolved.metadata['conflict_id'] == alert.metadata['conflict_id']
@@ -244,7 +237,7 @@ def test_concurrent_workers_dedupe_one_event_and_roll_back_failed_delivery(syste
     original = db.send_message
 
     def fail(sender, recipient, content, **kwargs):
-        if kwargs.get('message_type') == 'conflict_resolved':
+        if kwargs.get('message_type') == 'conflict_priority_applied':
             raise RuntimeError('Simulated write failure')
         return original(sender, recipient, content, **kwargs)
 
@@ -279,7 +272,7 @@ def test_repeated_one_second_signals_do_not_stack_across_restart(system):
         with closing(create_database(path)) as restarted:
             run_cycle(restarted, TowerR2Service(restarted, clock=lambda: clock.now))
     assert queue(tower) == list('EBCD')
-    assert len(messages(db, Team.COMMAND, 'conflict')) == 1
+    assert len(messages(db, Team.COMMAND, 'conflict')) == 3
     assert not messages(db, Team.RADAR, 'tower_r2_rejected')
 
 
@@ -287,27 +280,25 @@ def test_corrective_target_checks_other_tracks_and_wraps_at_pole(system):
     from src.tower._r2_policy import corrective_target
     db, tower, store, clock, _ = system
     plane(store, 'A', latitude=89.95, longitude=179.99)
-    plane(store, 'B', latitude=89.9504, longitude=-179.9896)
-    plane(store, 'C', latitude=89.95, longitude=-179.9895)
+    plane(store, 'B', latitude=89.95, longitude=-179.99)
+    plane(store, 'C', latitude=89.85, longitude=-179.89)
     target = corrective_target(store.get('B'), store.list())
-    assert target == pytest.approx({'latitude': 89.8504, 'longitude': -179.8896,
-                                    'latitude_step': -.1, 'longitude_step': .1})
-    run_cycle(db, tower)
-    acknowledge_active_alerts(db)
+    assert target == pytest.approx({'latitude': 89.85, 'longitude': 179.91,
+                                    'latitude_step': -.1, 'longitude_step': -.1})
     run_cycle(db, tower)
     order, = messages(db, Team.RADAR, 'change_position')
-    assert order.metadata['aircraft_id'] == 'C'
-    assert order.metadata['aircraft_ids'] == ['B', 'C']
-    assert order.metadata['observed_position'] == {'latitude': 89.95, 'longitude': -179.9895}
-    assert order.metadata['observed_at'] == store.get('C').timestamp
-    assert store.get('C').latitude == 89.95
+    assert order.metadata['aircraft_id'] == 'B'
+    assert order.metadata['aircraft_ids'] == ['A', 'B']
+    assert order.metadata['observed_position'] == {'latitude': 89.95, 'longitude': -179.99}
+    assert order.metadata['observed_at'] == store.get('B').timestamp
+    assert store.get('B').latitude == 89.95
     run_cycle(db, tower)
     assert len(messages(db, Team.RADAR, 'change_position')) == 1
-    assert not store.update(replace(store.get('C'), latitude=target['latitude'], longitude=target['longitude']))
+    assert not store.update(replace(store.get('B'), latitude=target['latitude'], longitude=target['longitude']))
     run_cycle(db, tower)
     assert not messages(db, Team.COMMAND, 'unsafe_separation_resolved')
     clock.now += 1
-    update(store, 'C', latitude=target['latitude'], longitude=target['longitude'])
+    assert process_unsafe_separation(db, now=datetime.fromtimestamp(clock.now, timezone.utc)) == ['B']
     run_cycle(db, tower)
     resolved, = messages(db, Team.COMMAND, 'unsafe_separation_resolved')
     assert resolved.metadata['conflict_id'] == order.metadata['conflict_id']
@@ -345,15 +336,13 @@ def test_stale_correction_is_replanned_and_does_not_duplicate_alert(system):
     from src.radar.separation import process_unsafe_separation
     db, tower, store, clock, _ = system
     plane(store, 'A')
-    plane(store, 'B', latitude=40.0004)
-    run_cycle(db, tower)
-    acknowledge_active_alerts(db)
+    plane(store, 'B', latitude=40.03)
     run_cycle(db, tower)
     first, = messages(db, Team.RADAR, 'change_position')
     run_cycle(db, tower)
     assert messages(db, Team.RADAR, 'change_position') == [first]
     clock.now += 1
-    update(store, 'B', latitude=40.0009)
+    update(store, 'B', latitude=40.04)
     assert not process_unsafe_separation(db, now=datetime.fromtimestamp(clock.now, timezone.utc))
     run_cycle(db, tower)
     _, retry = messages(db, Team.RADAR, 'change_position')
@@ -375,8 +364,6 @@ def test_rejected_correction_retries_are_bounded_for_unchanged_tracks(system, mo
     plane(store, 'B')
     with monkeypatch.context() as patch:
         patch.setattr(radar, 'update_aircraft_position', lambda *args: False)
-        run_cycle(db, tower)
-        acknowledge_active_alerts(db)
         for _ in range(8):
             run_cycle(db, tower)
             assert not radar.process_unsafe_separation(db, now=START)
@@ -385,10 +372,44 @@ def test_rejected_correction_retries_are_bounded_for_unchanged_tracks(system, mo
     assert len({m.metadata['correction_id'] for m in orders}) == 4
     assert not messages(db, Team.COMMAND, 'unsafe_separation_resolved')
     clock.now += 1
-    update(store, 'B', longitude=-73.0009)
+    update(store, 'B', longitude=-73.01)
     run_cycle(db, tower)
     clock.now += 1
-    assert radar.process_unsafe_separation(db, now=datetime.fromtimestamp(clock.now, timezone.utc)) == []
+    assert radar.process_unsafe_separation(db, now=datetime.fromtimestamp(clock.now, timezone.utc)) == ['B']
     run_cycle(db, tower)
     assert len(messages(db, Team.COMMAND, 'unsafe_separation')) == 1
     assert len(messages(db, Team.COMMAND, 'unsafe_separation_resolved')) == 1
+
+
+def test_active_separation_alert_ends_on_departure_without_radar_confirmation(system):
+    db, tower, store, clock, _ = system
+    plane(store, 'S1', parked=True)
+    tower.park_aircraft('S1', 'JFK')
+    assert tower.request_runway('depart-S1', 'S1', 'JFK', 'departure')['outcome'] == 'cleared'
+    plane(store, 'WAIT')
+    clock.now += 1
+    update(store, 'S1', status='Departing', altitude=500)
+    tower.evaluate_separation()
+    alert, = messages(db, Team.COMMAND, 'unsafe_separation')
+
+    tower.complete_request('depart-S1')
+    tower.evaluate_separation()
+    tower.evaluate_separation()
+    ended, = messages(db, Team.COMMAND, 'unsafe_separation_ended')
+    assert ended.metadata['conflict_id'] == alert.metadata['conflict_id']
+    assert ended.metadata['active'] is False
+    assert not messages(db, Team.COMMAND, 'unsafe_separation_resolved')
+    assert tower.get_decision('depart-S1')['outcome'] == 'cleared'
+
+
+def test_parked_track_alone_does_not_end_an_existing_separation_alert(system):
+    db, tower, store, clock, _ = system
+    plane(store, 'A')
+    plane(store, 'B')
+    assert tower.request_runway('land-B', 'B', 'JFK', 'landing')['outcome'] == 'cleared'
+    tower.evaluate_separation()
+    assert len(messages(db, Team.COMMAND, 'unsafe_separation')) == 1
+    clock.now += 1
+    update(store, 'B', status='Parked', altitude=0)
+    tower.evaluate_separation()
+    assert not messages(db, Team.COMMAND, 'unsafe_separation_ended', 'unsafe_separation_resolved')
