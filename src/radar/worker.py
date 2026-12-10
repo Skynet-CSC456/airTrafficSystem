@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from src.db import MessageDatabase
 from src.radar.conflicts import process_conflict_resolutions, send_conflict_signals
+from src.radar.emergencies import process_emergency_actions
 from src.radar.messaging import process_tower_decisions
 from src.radar.runway_operations import complete_runway_operations
 from src.radar.separation import process_unsafe_separation
@@ -22,6 +23,7 @@ def radar_tick(db: MessageDatabase) -> list[tuple[str, str]]:
     """
     process_tower_decisions(db)
     process_conflict_resolutions(db)
+    process_emergency_actions(db)
     process_unsafe_separation(db)
     finished = complete_runway_operations(db)
     send_conflict_signals(db)

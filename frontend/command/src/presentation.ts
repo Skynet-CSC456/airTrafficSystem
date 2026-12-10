@@ -42,13 +42,22 @@ export function eventPresentation(event: Event) {
       description = 'Unsafe separation detected' + suffix;
     }
   }
-  if (metadata && 'event_id' in metadata) {
+  if (metadata && 'event_id' in metadata && !('conflict_id' in metadata)) {
     const before = metadata.previous_queue_position;
     const after = metadata.new_queue_position;
     const advanced = metadata.positions_advanced;
     label = `Ref ${metadata.event_id.slice(-8)}`;
+    if (typeof metadata.reason === 'string' &&
+        (event.message_type === 'emergency' || event.message_type === 'emergency_priority_applied' ||
+         event.message_type === 'emergency_resolved')) {
+      const reason = metadata.reason.replaceAll('_', ' ');
+      if (event.message_type === 'emergency') description = `${metadata.aircraft_id} reported an emergency · ${reason}`;
+      if (event.message_type === 'emergency_priority_applied') description = `${metadata.aircraft_id} received emergency landing priority · ${reason}`;
+      if (event.message_type === 'emergency_resolved') description = `${metadata.aircraft_id} emergency priority confirmed · ${reason}`;
+    }
     if (event.sender === 'tower' && event.recipient === 'command' && event.message_type === 'conflict_resolved' &&
-        before != null && after != null && advanced != null && advanced > 0 && before - after === advanced) {
+        typeof metadata.reason === 'string' && before != null && after != null && advanced != null &&
+        advanced > 0 && before - after === advanced) {
       description = `${metadata.aircraft_id} moved from position ${before} → ${after} · Advanced ${advanced} due to ${metadata.reason.replaceAll('_', ' ')}`;
     }
   }

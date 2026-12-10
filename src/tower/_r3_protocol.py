@@ -1,31 +1,33 @@
 """Tower R3 emergency message contract."""
 
-from datetime import datetime, timezone
+from datetime import timezone
 
 from src.db import Team
-from src.shared.conflict_mode import DEMO_DELAY_SECONDS, conflict_mode
+from src.shared.emergency_protocol import EMERGENCY_REASONS, EMERGENCY_REPORT, EMERGENCY_RESOLVED
 from src.tower._request_protocol import parse_request_metadata
 
-R3_INPUT_TYPES = ("emergency", "emergency_resolved")
-EMERGENCY_REASONS = ("hijacking", "sick_passenger")
-# request_id Radar sends for an emergency on an aircraft with no runway request.
-NO_REQUEST = "no-request"
+R3_INPUT_TYPES = (EMERGENCY_REPORT, EMERGENCY_RESOLVED)
 
 
 def parse_r3_event(message):
     """Decode the Radar-to-Tower R3 emergency envelope."""
     if message.message_type not in R3_INPUT_TYPES:
         raise ValueError("Unsupported R3 message type")
-    metadata = parse_request_metadata(message.metadata)
-    common = ("event_id", "timestamp", "schema_version")
-    fields = {
-        "emergency": ("request_id", "aircraft_id", "reason"),
-        "emergency_resolved": ("request_id", "aircraft_id", "reason"),
-    }[message.message_type]
-    if metadata.keys() != set(common + fields):
+    if not isinstance(message.metadata, dict):
+        raise ValueError("Expected R3 emergency metadata")
+    metadata = dict(message.metadata)
+    # PR #41 sends an aircraft-level report without a request ID or timestamp.
+    if message.message_type == EMERGENCY_REPORT and "timestamp" not in metadata:
+        metadata["timestamp"] = message.created_at.replace(tzinfo=timezone.utc).isoformat()
+    metadata.setdefault("request_id", None)
+    parse_request_metadata(metadata)
+    fields = ("request_id", "aircraft_id", "reason", "event_id")
+    if metadata.keys() != set(fields + ("timestamp", "schema_version")):
         raise ValueError("R3 event has missing or unexpected fields")
-    for field in fields + ("event_id",):
+    for field in fields:
         value = metadata[field]
+        if field == "request_id" and value is None:
+            continue
         if not isinstance(value, str) or not value.strip() or value != value.strip():
             raise ValueError(f"Invalid R3 field {field}")
     if metadata["reason"] not in EMERGENCY_REASONS:
@@ -35,9 +37,6 @@ def parse_r3_event(message):
 
 def send_r3_message(db, recipient, message_type, content, payload):
     """Send a version-1 Tower R3 message."""
-    # Demo Mode holds Radar's confirmation back, as it does for conflicts.
-    if recipient == Team.RADAR and message_type == "emergency_priority_applied" and conflict_mode(db) == "demo":
-        payload = {**payload, "radar_ready_at": datetime.now(timezone.utc).timestamp() + DEMO_DELAY_SECONDS}
     return db.send_message(
         Team.TOWER,
         recipient,
@@ -45,7 +44,3 @@ def send_r3_message(db, recipient, message_type, content, payload):
         message_type=message_type,
         metadata={"schema_version": 1, **payload},
     )
-
-
-def applied_timestamp():
-    return datetime.now(timezone.utc).isoformat()

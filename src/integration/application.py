@@ -9,8 +9,11 @@ from src.integration.lifecycle import Lifecycle, validate_creation, runway_path
 
 from src.db import create_database, Team
 from src.radar.aircraft import AircraftState, AircraftStore
+from src.radar.emergencies import report_emergency
 from src.radar.position_update import update_aircraft_position
 from src.tower.r2 import TowerR2Service
+from src.tower.r3 import TowerR3Service
+from src.shared.emergency_protocol import EMERGENCY_REASONS
 from src.tower.occupancy import OccupancyTowerService as TowerService
 from src.shared.transactions import atomic_radar
 from src.integration.demo_reset import DEFAULT_RESET_ROOT, initialize_demo, generation, reset_demo, assert_safe_path
@@ -84,7 +87,8 @@ class Application:
         identifier(conflict_id, 'Conflict ID')
         with self.lock, closing(create_database(self.database)) as db:
             with db.transaction():
-                match = db.get_shared_state('tower_r2_conflict:' + conflict_id)
+                match = (db.get_shared_state('tower_r3_emergency:' + conflict_id)
+                         or db.get_shared_state('tower_r2_conflict:' + conflict_id))
                 if match is None:
                     match = next((row for row in db.list_shared_state(category='tower_r2_separation')
                                   if row['payload'].get('conflict_id') == conflict_id), None)
@@ -107,8 +111,10 @@ class Application:
     def create_aircraft(self, payload):
         identifier(payload.get('id'), 'Aircraft ID')
         expected = {'id','latitude','longitude','altitude','status'}
-        if not expected <= payload.keys() <= expected | {'delay_hours', 'fuel_percent', 'emergency_type'}:
+        if not expected <= payload.keys() <= expected | {'delay_hours', 'fuel_percent', 'emergency_reason'}:
             raise InputError('Provide id, latitude, longitude, altitude and status')
+        payload = dict(payload)
+        emergency = payload.pop('emergency_reason', None)
         with self.lock, closing(create_database(self.database)) as db:
             store = AircraftStore(db)
             existing = store.get(payload['id'])
@@ -123,6 +129,8 @@ class Application:
             if state.status == 'Airborne' and state.altitude <= 0:
                 raise InputError('Airborne requires positive altitude')
             tower = self.tower_factory(db)
+            if emergency is not None:
+                self._validate_emergency(tower, state, emergency)
             with atomic_radar(db,store):
                 store.create(state)
                 if state.status == 'Parked':
@@ -130,14 +138,18 @@ class Application:
                     runway = runway_path(db,tower.airports.get_airport(AIRPORT_ID),occupied['runway_id'])
                     update_aircraft_position(store,{**asdict(state),**runway[-1],
                         'timestamp':next_timestamp(state.timestamp)})
+                elif emergency is not None:
+                    self._declare_emergency(db, tower, state, emergency)
                 elif state.status == 'Landing':
                     self._send_request(db,store.get(state.id),tower,{'aircraft_id':state.id,
                         'operation':'landing','request_id':'request-'+state.id})
             return asdict(store.get(state.id))
 
     def update_aircraft(self, aircraft_id, payload):
-        if not payload or set(payload)-{'latitude','longitude','altitude','status','delay_hours','fuel_percent','emergency_type'}:
+        if not payload or set(payload)-{'latitude','longitude','altitude','status','delay_hours','fuel_percent','emergency_reason'}:
             raise InputError('Update latitude, longitude, altitude or status')
+        payload = dict(payload)
+        emergency = payload.pop('emergency_reason', None)
         with self.lock, closing(create_database(self.database)) as db:
             store = AircraftStore(db)
             state = store.get(aircraft_id)
@@ -155,9 +167,47 @@ class Application:
             if candidate.status != 'Departing': validate_creation(candidate)
             if candidate.status=='Parked' and any(getattr(candidate,k)!=getattr(state,k) for k in ('latitude','longitude')):
                 raise InputError('Parked aircraft must remain on its occupied runway; use Depart')
-            if not update_aircraft_position(store, merged):
-                raise InputError('Aircraft update was stale', 409)
+            tower = self.tower_factory(db) if emergency is not None else None
+            if tower is not None:
+                self._validate_emergency(tower, candidate, emergency)
+            with atomic_radar(db, store):
+                if payload and not update_aircraft_position(store, merged):
+                    raise InputError('Aircraft update was stale', 409)
+                if tower is not None:
+                    self._declare_emergency(db, tower, candidate, emergency)
             return asdict(store.get(aircraft_id))
+
+    def report_emergency(self, payload):
+        if payload.keys() != {'aircraft_id', 'reason'}:
+            raise InputError('Provide an aircraft ID and emergency reason')
+        aircraft_id = identifier(payload['aircraft_id'], 'Aircraft ID')
+        reason = payload['reason']
+        with self.lock, closing(create_database(self.database)) as db:
+            tower = self.tower_factory(db)
+            aircraft = AircraftStore(db).get(aircraft_id)
+            if aircraft is None:
+                raise InputError('Unknown aircraft', 404)
+            self._validate_emergency(tower, aircraft, reason)
+            with db.transaction():
+                return self._declare_emergency(db, tower, aircraft, reason)
+
+    @staticmethod
+    def _validate_emergency(tower, aircraft, reason):
+        if reason not in EMERGENCY_REASONS:
+            raise InputError('Choose hijacking or sick passenger')
+        if not isinstance(tower, TowerR3Service):
+            raise InputError('Emergency reporting requires Tower R3', 409)
+        if aircraft.status not in ('Airborne', 'Landing') or aircraft.altitude <= 0:
+            raise InputError('Emergency reporting requires an Airborne or Landing aircraft', 409)
+
+    def _declare_emergency(self, db, tower, aircraft, reason):
+        # Commit the report and landing intent together. The R3 worker handles
+        # emergency reports before allocating runway requests in the same pass.
+        event = report_emergency(db, aircraft.id, reason)
+        request = self._send_request(db, aircraft, tower, {
+            'aircraft_id': aircraft.id, 'operation': 'landing',
+        })
+        return {**event, 'request_id': request['request_id']}
 
     def request_clearance(self, payload):
         if payload.get('operation') not in ('landing','departure'):
@@ -305,9 +355,9 @@ class Application:
                             for row in db.list_shared_state(category='command_alert_ack')],
                         'alert_events':sorted((event for event in messages if event['sender']=='tower'
                             and event['recipient']=='command' and event['status']=='received'
-                            and event['message_type'] in ('conflict','conflict_resolved',
+                            and event['message_type'] in ('conflict','conflict_resolved','emergency','emergency_resolved',
                                                           'unsafe_separation','unsafe_separation_resolved',
-                                                          'unsafe_separation_ended','emergency','emergency_resolved')),
+                                                          'unsafe_separation_ended')),
                             key=lambda event:event['id']),
                         'hold_operations':hold['payload']['enabled'] if hold else False,
                         'system_status':command['system_status'],

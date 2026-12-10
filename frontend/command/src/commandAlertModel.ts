@@ -2,7 +2,7 @@ import type { Event } from './api';
 
 export function buildCommandAlerts(events: Event[]) {
   const closed = new Map<string, { time: string; ended: boolean; detail: string }>();
-  const alerts = new Map<string, { event: Event; severity: number; title: string; detail: string }>();
+  const alerts = new Map<string, { event: Event; severity: number; detail: string }>();
   for (const event of events) {
     const data = event.metadata;
     if (!data || event.sender !== 'tower' || event.recipient !== 'command' || event.status !== 'received') continue;
@@ -22,9 +22,8 @@ export function buildCommandAlerts(events: Event[]) {
       if (!closed.has(id)) closed.set(id, { time: event.sent_at, ended, detail });
     } else if (!alerts.has(id)) {
       const detail = separation ? data.aircraft_ids?.join(' and ') ?? '' : `${data.aircraft_id} · ${data.reason.replaceAll('_', ' ')}`;
-      const emergency = event.message_type === 'emergency';
-      alerts.set(id, {event, severity: emergency ? 0 : separation ? 1 : 2,
-        title: separation ? 'Unsafe separation' : emergency ? 'Emergency' : 'Conflict', detail});
+      const severity = separation ? 1 : event.message_type === 'emergency' ? 0 : 2;
+      alerts.set(id, { event, severity, detail });
     }
   }
   const rows = [...alerts].sort(([a, x], [b, y]) =>

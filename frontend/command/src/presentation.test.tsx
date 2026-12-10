@@ -2,6 +2,7 @@ import { render, screen } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import { eventPresentation, showOnMap } from './presentation';
 import { EventLog } from './components/EventLog';
+import { CommandAlerts } from './components/CommandAlerts';
 import type { Aircraft, Decision, Event } from './api';
 const decision: Decision = { schema_version:1,request_id:'long-internal-uuid',aircraft_id:'ABC456',airport_id:'SKYNET',operation:'landing',outcome:'completed',runway_id:'R1',queue_position:null,reason:null,timestamp:'2026-11-05T19:40:02Z' };
 const event: Event = { id:4,sender:'tower',recipient:'radar',message_type:'runway_completed',content:'raw',metadata:decision,sent_at:'2026-11-05T19:40:02',status:'applied',receipt:null };
@@ -61,4 +62,35 @@ it('keeps periodic Radar reports individually accessible without grouping other 
   expect(screen.getAllByText(/Ref 12345678/)).toHaveLength(2);
   expect(screen.getByText('ABC456 completed landing on R1')).toBeInTheDocument();
   expect(screen.queryByText(/Conflict · conflict/)).not.toBeInTheDocument();
+});
+
+
+it('renders the actual Radar separation confirmation beside all three active severities', () => {
+  const command = { ...event, recipient:'command', status:'received' };
+  const pair = {conflict_id:'d23b6b62-0fb1-4dd9-b7b4-5c3b858985d9', aircraft_ids:['SK11','SK12']};
+  const detection: Event = {...command, id:8, message_type:'unsafe_separation', metadata:pair};
+  // Radar's real envelope has both identifiers and omits reason and aircraft_id.
+  const confirmation = {
+    schema_version:1, event_id:'separation-61a8a2e1-a5b3-4333-99b0-be39e6721e54-SK12',
+    conflict_id:pair.conflict_id, timestamp:'2026-12-10T23:02:28.144362+00:00',
+  };
+  const radar: Event = {...event, id:9, sender:'radar', recipient:'tower', status:'processed',
+    message_type:'unsafe_separation_resolved', content:'Unsafe Separation resolved: SK12 moved', metadata:confirmation};
+  const emergency: Event = {...command, id:11, message_type:'emergency',
+    metadata:{event_id:'med-1', aircraft_id:'MED', reason:'sick_passenger', request_id:null}};
+  const ordinary: Event = {...command, id:12, message_type:'conflict',
+    metadata:{event_id:'fuel-1', aircraft_id:'ORD', reason:'low_fuel'}};
+  const events = [detection, radar, emergency, ordinary];
+  const dashboard = (items: Event[]) => <><CommandAlerts compact events={items}/><CommandAlerts events={items}/><EventLog events={items}/></>;
+  const { rerender } = render(dashboard(events));
+  expect(screen.getByText(radar.content)).toBeInTheDocument();
+  expect(screen.getByText('Emergency', {exact:true})).toBeInTheDocument();
+  expect(screen.getByText('Unsafe separation', {exact:true})).toBeInTheDocument();
+  for (const label of ['Severity 0 · Emergency', 'Severity 1 · Unsafe separation', 'Severity 2 · Conflict'])
+    expect(screen.getByText(label)).toBeInTheDocument();
+  expect(screen.getAllByText('Active', {exact:true})).toHaveLength(3);
+
+  rerender(dashboard([...events, {...detection, id:13, message_type:'unsafe_separation_resolved'}]));
+  expect(screen.getByText('Resolved', {exact:true})).toBeInTheDocument();
+  expect(screen.getAllByText('Active', {exact:true})).toHaveLength(2);
 });

@@ -1,9 +1,8 @@
 export type FlightStatus = 'Parked' | 'Landing' | 'Airborne' | 'Departing';
+export type EmergencyReason = 'hijacking' | 'sick_passenger';
 export type Operation = 'landing' | 'departure';
 export interface Decision { schema_version: number; request_id: string; aircraft_id: string; airport_id: string; operation: Operation; outcome: 'cleared' | 'queued' | 'rejected' | 'completed'; runway_id: string | null; queue_position: number | null; reason: string | null; timestamp: string; source_message_id?: number; applied_at?: string; }
-export type EmergencyType = 'none' | 'hijacking' | 'sick_passenger';
-export const hasEmergency = (a: { emergency_type?: EmergencyType | null }) => !!a.emergency_type && a.emergency_type !== 'none';
-export interface AircraftInput { delay_hours?: number | null; fuel_percent?: number | null; emergency_type?: EmergencyType | null; id: string; latitude: number; longitude: number; altitude: number; status: FlightStatus; }
+export interface AircraftInput { emergency_reason?: EmergencyReason; delay_hours?: number | null; fuel_percent?: number | null; id: string; latitude: number; longitude: number; altitude: number; status: FlightStatus; }
 export interface Point { latitude: number; longitude: number; }
 export interface Flight { request_id: string; aircraft_id: string; operation: Operation; runway_id: string; segment_weights?: number[]; completed_at?: number; started_at: number; paused_at?: number; duration: number; phase: 'running' | 'failed' | 'completed'; error: string | null; points: Point[]; }
 export interface Occupancy { aircraft_id: string; runway_id: string; phase: 'parked' | 'departing'; }
@@ -29,7 +28,7 @@ export interface ConflictEvent {
   event_id: string;
   aircraft_id: string;
   reason: string;
-  request_id?: string;
+  request_id?: string | null;
   operation?: never;
   previous_queue_position?: number;
   new_queue_position?: number;
@@ -62,6 +61,7 @@ export const api = {
   createAircraft: (data: AircraftInput) => call<AircraftInput>('/aircraft', 'POST', data),
   updateAircraft: (id: string, data: Omit<AircraftInput, 'id'>) => call<AircraftInput>('/aircraft/' + encodeURIComponent(id), 'PATCH', data),
   request: (aircraft_id: string, operation: Operation, request_id: string = crypto.randomUUID()) => call('/requests', 'POST', { aircraft_id, operation, request_id }),
+  emergency: (aircraft_id: string, reason: EmergencyReason) => call('/emergencies', 'POST', { aircraft_id, reason }),
   addRunway: (runway_id: string) => call('/runways', 'POST', { runway_id }),
   hold: (enabled: boolean) => call('/hold', 'POST', { enabled }),
   setConflictMode: (mode: ConflictMode) => call<{ mode: ConflictMode }>('/conflict-mode', 'POST', { mode }),

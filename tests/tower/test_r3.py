@@ -178,36 +178,90 @@ def test_r3_service_keeps_existing_r2_conflict_behavior(system):
     assert conflict.metadata["severity"] == 2
 
 
-def emergency(db, name, event_id, reason="hijacking", request_id=None):
-    radar_event(db, "emergency", event_id, request_id=request_id or name,
-                aircraft_id=name, reason=reason)
+def test_airborne_report_without_request_survives_restart_and_resolution(system):
+    db, tower, store = system
+    plane(store, "A")
+    tower.request_runway("A", "A", "JFK", "landing")
+    store.create(AircraftState("B", 40, -73, "Airborne", 500,
+                               START.strftime("%Y-%m-%dT%H:%M:%S")))
+    db.send_message(Team.RADAR, Team.TOWER, "B emergency", message_type="emergency",
+                    metadata={"schema_version": 1, "event_id": "prelanding", "aircraft_id": "B",
+                              "reason": "sick_passenger"})
+    run_cycle(db, tower)
+    assert queue(tower) == ["A"]
+    alert, = messages(db, Team.COMMAND, "emergency")
+    action, = messages(db, Team.RADAR, "emergency_priority_applied")
+    assert alert.metadata["severity"] == 0
+    assert alert.metadata["request_id"] is action.metadata["request_id"] is None
+    assert not messages(db, Team.COMMAND, "emergency_resolved")
+    radar_event(db, "emergency_resolved", "prelanding", aircraft_id="B",
+                reason="sick_passenger", timestamp=(START + timedelta(seconds=1)).isoformat())
+    run_cycle(db, tower)
+    assert len(messages(db, Team.COMMAND, "emergency_resolved")) == 1
+    with closing(create_database(db.connection.execute("PRAGMA database_list").fetchone()["file"])) as reopened:
+        restarted = TowerR3Service(reopened, clock=lambda: START.timestamp())
+        assert restarted.request_runway("land-B", "B", "JFK", "landing")["queue_position"] == 1
+        assert queue(restarted) == ["B", "A"]
 
 
-def queued_abc(tower, store):
-    for name in "ABC":
+def test_latest_distinct_emergency_wins_and_ordinary_conflicts_stay_behind(system):
+    db, tower, store = system
+    for name in "ABCDE":
         plane(store, name)
         tower.request_runway(name, name, "JFK", "landing")
+    radar_event(db, "emergency", "first", aircraft_id="C", reason="hijacking")
+    radar_event(db, "emergency", "second", aircraft_id="D", reason="sick_passenger")
+    run_cycle(db, tower)
+    assert queue(tower) == list("DCABE")
+
+    radar_event(db, "emergency", "first", aircraft_id="C", reason="hijacking",
+                timestamp=(START + timedelta(seconds=1)).isoformat())
+    radar_event(db, "conflict", "fuel-E", request_id="E", aircraft_id="E",
+                reason="low_fuel", emergency=False)
+    radar_event(db, "conflict", "fuel-C", request_id="C", aircraft_id="C",
+                reason="low_fuel", emergency=False)
+    run_cycle(db, tower)
+    assert queue(tower) == list("DCEAB")
+    assert len(messages(db, Team.COMMAND, "emergency")) == 2
+    assert len(messages(db, Team.COMMAND, "conflict")) == 2
+
+    radar_event(db, "emergency", "third", aircraft_id="C", reason="sick_passenger")
+    run_cycle(db, tower)
+    assert queue(tower) == list("CDEAB")
 
 
-def test_later_emergency_and_conflicts_stay_behind_earlier_emergencies(system):
+def test_demo_emergency_keeps_alert_open_until_matching_confirmation(system):
     db, tower, store = system
-    queued_abc(tower, store)
-    emergency(db, "B", "first")
-    emergency(db, "C", "second", reason="sick_passenger")
+    plane(store, "A")
+    tower.request_runway("A", "A", "JFK", "landing")
+    db.upsert_shared_state("demo:conflict-mode", {"mode": "demo"})
+    radar_event(db, "emergency", "demo", request_id="A", aircraft_id="A", reason="hijacking")
     run_cycle(db, tower)
-    assert queue(tower) == ["B", "C", "A"]
-    for name in ("A", "C"):
-        radar_event(db, "conflict", "fuel-" + name, request_id=name, aircraft_id=name,
-                    reason="low_fuel", emergency=False)
-    run_cycle(db, tower)
-    assert queue(tower) == ["B", "C", "A"]
+    action, = messages(db, Team.RADAR, "emergency_priority_applied")
+    assert action.metadata["radar_ready_at"] == START.timestamp() + 5
+    assert messages(db, Team.COMMAND, "emergency")[0].id < action.id
+    db.upsert_shared_state("demo:conflict-mode", {"mode": "normal"})
+    for seconds, reason in [(4, "hijacking"), (5, "sick_passenger"), (5, "hijacking"), (6, "hijacking")]:
+        radar_event(db, "emergency_resolved", "demo", request_id="A", aircraft_id="A", reason=reason,
+                    timestamp=(START + timedelta(seconds=seconds)).isoformat())
+        run_cycle(db, tower)
+        assert len(messages(db, Team.COMMAND, "emergency_resolved")) == int(seconds >= 5 and reason == "hijacking")
+    assert len(messages(db, Team.RADAR, "tower_r3_rejected")) == 2
 
 
-def test_emergency_without_a_runway_request_still_alerts(system):
+def test_emergency_does_not_interrupt_existing_clearance(system):
     db, tower, store = system
-    plane(store, "Z")
-    emergency(db, "Z", "unrequested", request_id="no-request")
+    for name in "AB":
+        plane(store, name)
+        tower.request_runway(name, name, "JFK", "landing")
+    tower.airports.update_runway_status("JFK", "R1", True)
+    tower.promote_queue("JFK")
+    before = tower.get_decision("A")
+    deadline = tower.release_eligible_at("A")
+    radar_event(db, "emergency", "queued-B", aircraft_id="B", reason="hijacking")
+    radar_event(db, "emergency", "cleared-A", aircraft_id="A", reason="sick_passenger")
     run_cycle(db, tower)
-    alert, = messages(db, Team.COMMAND, "emergency")
-    assert (alert.metadata["aircraft_id"], alert.metadata["severity"]) == ("Z", 0)
-    assert not messages(db, Team.RADAR, "tower_r3_rejected")
+    assert queue(tower) == ["B"]
+    assert tower.get_decision("A") == before
+    assert tower.release_eligible_at("A") == deadline == START.timestamp() + 30
+    assert len(messages(db, Team.COMMAND, "emergency")) == 2

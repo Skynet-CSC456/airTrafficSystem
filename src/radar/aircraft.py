@@ -1,7 +1,6 @@
 """REQ-RAD-004 and REQ-RAD-005: aircraft state storage and shared live-state updates.
 REQ-RAD-006: each aircraft records the runway Tower assigned to it.
 REQ-RAD-008: each aircraft can report its delay and fuel, from which Radar detects conflicts.
-REQ-TWR-013: each aircraft can declare an emergency, which Radar signals to Tower the same way.
 
 Also implements REQ-RAD-001.md, whose internal requirement ID is REQ-RAD-004.
 """
@@ -17,9 +16,6 @@ import re
 from src.db import MessageDatabase
 
 
-EMERGENCY_TYPES = ("hijacking", "sick_passenger")  # REQ-TWR-013
-
-
 @dataclass(frozen=True)
 class AircraftState:
     id: str
@@ -31,7 +27,6 @@ class AircraftState:
     runway_id: str | None = None  # runway assigned by Tower, if any
     delay_hours: float | None = None  # hours behind schedule; None = not reported
     fuel_percent: float | None = None  # fuel left, 0-100; None = not reported
-    emergency_type: str | None = None  # 'none', 'hijacking' or 'sick_passenger'; None = not reported
 
     def __post_init__(self):
         if not isinstance(self.id, str) or not self.id.strip():
@@ -54,8 +49,6 @@ class AircraftState:
             value = getattr(self, name)
             if value is not None and (isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or not lower <= value <= upper):
                 raise ValueError(f"Invalid {name}: {value!r}")
-        if self.emergency_type is not None and self.emergency_type not in ("none", *EMERGENCY_TYPES):
-            raise ValueError(f"Invalid emergency_type: {self.emergency_type!r}")
 
 
 class AircraftStore:
@@ -75,14 +68,12 @@ class AircraftStore:
                     timestamp TEXT NOT NULL,
                     runway_id TEXT NULL,
                     delay_hours REAL NULL CHECK(delay_hours >= 0),
-                    fuel_percent REAL NULL CHECK(fuel_percent BETWEEN 0 AND 100),
-                    emergency_type TEXT NULL
+                    fuel_percent REAL NULL CHECK(fuel_percent BETWEEN 0 AND 100)
                 )
             """)
-            # Databases created before REQ-RAD-006 / REQ-RAD-008 / REQ-TWR-013 lack these columns; add them in place.
+            # Databases created before REQ-RAD-006 / REQ-RAD-008 lack these columns; add them in place.
             columns = {row["name"] for row in self.connection.execute("PRAGMA table_info(aircraft)")}
-            for column in ("runway_id TEXT NULL", "delay_hours REAL NULL", "fuel_percent REAL NULL",
-                           "emergency_type TEXT NULL"):
+            for column in ("runway_id TEXT NULL", "delay_hours REAL NULL", "fuel_percent REAL NULL"):
                 if column.split()[0] not in columns:
                     self.connection.execute(f"ALTER TABLE aircraft ADD COLUMN {column}")
             self.connection.execute("""
@@ -107,7 +98,6 @@ class AircraftStore:
             'runway_id': state.runway_id,
             'delay_hours': state.delay_hours,
             'fuel_percent': state.fuel_percent,
-            'emergency_type': state.emergency_type,
             'fresh': True,
         }
         self.connection.execute(
@@ -125,36 +115,41 @@ class AircraftStore:
     def create(self, state: AircraftState) -> AircraftState:
         with self.db.transaction():
             self.connection.execute(
-                "INSERT INTO aircraft (id, latitude, longitude, status, altitude, timestamp, runway_id, delay_hours, fuel_percent, emergency_type) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO aircraft (id, latitude, longitude, status, altitude, timestamp, runway_id, delay_hours, fuel_percent) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 tuple(asdict(state).values()),
             )
             self._save_shared_state(state)
         return state
 
+    # Select this model's columns explicitly so databases from the earlier
+    # emergency implementation can keep their extra emergency_type column.
+    _AIRCRAFT_COLUMNS = "id, latitude, longitude, status, altitude, timestamp, runway_id, delay_hours, fuel_percent"
+
     def get(self, aircraft_id: str) -> AircraftState | None:
-        row = self.connection.execute("SELECT * FROM aircraft WHERE id = ?", (aircraft_id,)).fetchone()
+        row = self.connection.execute(
+            f"SELECT {self._AIRCRAFT_COLUMNS} FROM aircraft WHERE id = ?", (aircraft_id,)
+        ).fetchone()
         return AircraftState(**dict(row)) if row else None
 
     def list(self) -> list[AircraftState]:
-        return [AircraftState(**dict(row)) for row in self.connection.execute("SELECT * FROM aircraft ORDER BY id")]
+        rows = self.connection.execute(f"SELECT {self._AIRCRAFT_COLUMNS} FROM aircraft ORDER BY id")
+        return [AircraftState(**dict(row)) for row in rows]
 
     def update(self, state: AircraftState) -> bool:
         """Return False for stale/duplicate updates; unknown IDs raise KeyError.
 
         Position updates never change the assigned runway; use assign_runway for that.
-        A delay, fuel or emergency_type of None means "not reported" and keeps the stored value.
+        A delay or fuel of None means "not reported" and keeps the stored value.
         """
         with self.db.transaction():
             if self.get(state.id) is None:
                 raise KeyError(state.id)
             cursor = self.connection.execute("""
                 UPDATE aircraft SET latitude=?, longitude=?, status=?, altitude=?, timestamp=?,
-                    delay_hours=COALESCE(?, delay_hours), fuel_percent=COALESCE(?, fuel_percent),
-                    emergency_type=COALESCE(?, emergency_type)
+                    delay_hours=COALESCE(?, delay_hours), fuel_percent=COALESCE(?, fuel_percent)
                 WHERE id=? AND timestamp < ?
             """, (state.latitude, state.longitude, state.status, state.altitude,
-                  state.timestamp, state.delay_hours, state.fuel_percent,
-                  state.emergency_type, state.id, state.timestamp))
+                  state.timestamp, state.delay_hours, state.fuel_percent, state.id, state.timestamp))
             if cursor.rowcount == 1:
                 self._save_shared_state(self.get(state.id))
         return cursor.rowcount == 1

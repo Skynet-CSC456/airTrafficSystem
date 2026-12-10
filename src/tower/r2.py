@@ -90,9 +90,8 @@ class TowerR2Service(OccupancyTowerService):
                     completed.append(super().complete_request(request_id))
             return completed
 
-    def _emergency_request_ids(self):
-        """Requests holding emergency priority; R3 supplies them."""
-        return set()
+    def _priority_floor(self, decision):
+        return 0
 
     def _prioritize(self, decision, event):
         """REQ-TWR-010: apply one nonemergency priority increase to the real queue."""
@@ -105,14 +104,13 @@ class TowerR2Service(OccupancyTowerService):
         response = {key: event[key] for key in ('event_id', 'request_id', 'aircraft_id', 'reason', 'timestamp')}
         change = advance - previous
         send_r2_message(self._db, Team.COMMAND, 'conflict', 'Conflict', {**response, 'severity': 2})
-        emergencies = self._emergency_request_ids()
-        # An emergency is already at the front; others stop behind the last emergency (REQ-TWR-013).
-        if change > 0 and event['request_id'] not in emergencies:
-            request_ids = [row['request_id'] for row in self._requests.queued_rows(decision['airport_id'])]
-            order = advance_in_queue(request_ids, event['request_id'], change,
-                                     floor=sum(item in emergencies for item in request_ids))
-            self._requests.save_order(order, event['request_id'], advance)
-            self._promote(decision['airport_id'])
+        if change > 0:
+            floor = self._priority_floor(decision)
+            if floor is not None:
+                request_ids = [row['request_id'] for row in self._requests.queued_rows(decision['airport_id'])]
+                order = advance_in_queue(request_ids, event['request_id'], change, floor=floor)
+                self._requests.save_order(order, event['request_id'], advance)
+                self._promote(decision['airport_id'])
         applied = {**response, 'timestamp': datetime.now(timezone.utc).isoformat()}
         self._db.upsert_shared_state('tower_r2_conflict:' + event['event_id'],
                                      {**applied, 'active': True}, category='tower_r2_conflict')

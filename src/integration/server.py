@@ -2,12 +2,14 @@
 import argparse
 import json
 import mimetypes
+import re
 import sqlite3
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit, unquote
 from src.integration.application import Application, InputError
 from src.integration.runtime import Runtime
+from src.tower.r2 import TowerR2Service
 from src.tower.r3 import TowerR3Service
 
 
@@ -37,9 +39,34 @@ def make_server(app, host='127.0.0.1', port=8765, frontend=None):
             if path == '/': file = assets/'index.html'
             if not file.is_file():
                 self.json_response(404,{'error':'Asset not found; build the frontend first'});return
-            data=file.read_bytes();self.send_response(200)
-            self.send_header('Content-Type',mimetypes.guess_type(file)[0] or 'application/octet-stream')
-            self.send_header('Content-Length',str(len(data)));self.end_headers();self.wfile.write(data)
+            data = file.read_bytes()
+            total = len(data)
+            byte_range = self.headers.get('Range') if file.suffix == '.mp3' else None
+            if byte_range:
+                match = re.fullmatch(r'bytes=(\d*)-(\d*)', byte_range)
+                start, end = total, total - 1
+                if match and match[1]:
+                    start = int(match[1])
+                    end = min(int(match[2]), end) if match[2] else end
+                elif match and match[2]:
+                    start = max(0, total - int(match[2]))
+                if start > end:
+                    self.send_response(416)
+                    self.send_header('Content-Range', f'bytes */{total}')
+                    self.send_header('Content-Length', '0')
+                    self.end_headers()
+                    return
+                self.send_response(206)
+                self.send_header('Content-Range', f'bytes {start}-{end}/{total}')
+                data = data[start:end + 1]
+            else:
+                self.send_response(200)
+            if file.suffix == '.mp3':
+                self.send_header('Accept-Ranges', 'bytes')
+            self.send_header('Content-Type', mimetypes.guess_type(file)[0] or 'application/octet-stream')
+            self.send_header('Content-Length', str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
 
         def do_POST(self):
             self.mutate()
@@ -55,6 +82,8 @@ def make_server(app, host='127.0.0.1', port=8765, frontend=None):
                 if not isinstance(payload,dict):raise InputError('JSON body must be an object')
                 with app.mutation(self.headers.get('X-Demo-Generation')):
                     path=urlsplit(self.path).path
+                    if self.command=='POST' and path=='/api/emergencies':
+                        return self.json_response(201, app.report_emergency(payload))
                     if self.command=='POST' and path=='/api/reset':
                         if payload:raise InputError('Reset body must be empty')
                         return self.json_response(200,app.reset())
@@ -96,12 +125,17 @@ def main():
     parser.add_argument('--frontend',type=Path)
     parser.add_argument('--separation-r2',action=argparse.BooleanOptionalAction,default=True,
                         help='Enable Tower/Radar unsafe-separation detection (use --no-separation-r2 to disable)')
+    parser.add_argument("--emergency-r3", action="store_true", help="Enable Tower R3 and existing R2 behavior")
     args=parser.parse_args()
-    options = {"tower_factory": TowerR3Service} if args.separation_r2 else {}
+    options = {}
+    if args.emergency_r3:
+        options["tower_factory"] = TowerR3Service
+    elif args.separation_r2:
+        options["tower_factory"] = TowerR2Service
     app=Application(args.database, **options)
     # Hold remains an internal test fixture; the normal UI always runs operations.
     app.hold({'enabled':False})
-    runtime=Runtime(app, separation_r2=args.separation_r2).start()
+    runtime=Runtime(app, separation_r2=args.separation_r2 or args.emergency_r3).start()
     server=make_server(app,port=args.port,frontend=args.frontend)
     print(f'Skynet Command: http://127.0.0.1:{server.server_port} | database: {app.database}',flush=True)
     try:server.serve_forever()
