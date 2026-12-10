@@ -165,12 +165,19 @@ class Application:
         if reason not in ('hijacking', 'sick_passenger'):
             raise InputError('Choose hijacking or sick passenger')
         with self.lock, closing(create_database(self.database)) as db:
-            if AircraftStore(db).get(aircraft_id) is None:
+            aircraft = AircraftStore(db).get(aircraft_id)
+            if aircraft is None:
                 raise InputError('Unknown aircraft', 404)
             event = {'schema_version': 1, 'event_id': str(uuid4()), 'reason': reason,
                      'aircraft_id': aircraft_id}
             content = f"{aircraft_id} emergency: {reason.replace('_', ' ')}"
-            db.send_message(Team.RADAR, Team.TOWER, content, message_type='emergency', metadata=event)
+            tower = self.tower_factory(db)
+            with db.transaction():
+                db.send_message(Team.RADAR, Team.TOWER, content, message_type='emergency', metadata=event)
+                if aircraft.altitude > 0 and aircraft.status != 'Parked':
+                    self._send_request(db, aircraft, tower, {
+                        'aircraft_id': aircraft_id, 'operation': 'landing',
+                    })
             return event
 
     def request_clearance(self, payload):
