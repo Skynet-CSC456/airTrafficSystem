@@ -133,6 +133,11 @@ class TowerService:
                 self._save(row,"queued")
         self.airports._project(airport_id)
 
+    def prioritize_emergency(self, aircraft_id, airport_id):
+        with self._db.transaction():
+            self._db.upsert_shared_state('emergency:' + aircraft_id, {}, category='emergency')
+            self.promote_queue(airport_id)
+
     def promote_queue(self, airport_id):
         """Recheck FIFO after administrative changes or Radar flight-state changes."""
         with self._db.transaction():

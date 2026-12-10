@@ -40,7 +40,7 @@ export function CommandAlerts({ events, compact = false, acknowledgedAlerts }: {
       if (event.message_type !== 'unsafe_separation' && event.message_type !== 'unsafe_separation_resolved' &&
           event.message_type !== 'unsafe_separation_ended') continue;
     } else if (!('event_id' in data) ||
-      (event.message_type !== 'conflict' && event.message_type !== 'conflict_resolved')) continue;
+      (event.message_type !== 'emergency' && event.message_type !== 'conflict' && event.message_type !== 'conflict_resolved')) continue;
     if (!separation && !('event_id' in data)) continue;
     const id = separation ? data.conflict_id : data.event_id;
     const ended = event.message_type === 'unsafe_separation_ended';
@@ -51,7 +51,7 @@ export function CommandAlerts({ events, compact = false, acknowledgedAlerts }: {
       if (!closed.has(id)) closed.set(id, { time: event.sent_at, ended, detail });
     } else if (!alerts.has(id)) {
       const detail = separation ? data.aircraft_ids?.join(' and ') ?? '' : `${data.aircraft_id} · ${data.reason.replaceAll('_', ' ')}`;
-      alerts.set(id, {event, severity: separation ? 1 : 2, detail});
+      alerts.set(id, {event, severity: event.message_type === 'emergency' ? 0 : separation ? 1 : 2, detail});
     }
   }
   const rows = [...alerts].sort(([a, x], [b, y]) =>
@@ -78,7 +78,7 @@ export function CommandAlerts({ events, compact = false, acknowledgedAlerts }: {
       {activeRows.length === 0
         ? <span className="heading-alert-clear">No active alerts</span>
         : activeRows.slice(0, 2).map(([id, alert]) => <div className={`heading-alert-item severity-${alert.severity}`} key={id}>
-            <strong>{alert.severity === 1 ? 'Unsafe separation' : 'Conflict'}</strong>
+            <strong>{alert.severity === 0 ? 'Emergency' : alert.severity === 1 ? 'Unsafe separation' : 'Conflict'}</strong>
             <span>{alert.detail}</span>
           </div>)}
     </div>;
@@ -97,7 +97,7 @@ export function CommandAlerts({ events, compact = false, acknowledgedAlerts }: {
     <ul className="command-alert-list" aria-live="polite">{rows.map(([id, alert]) => <li key={id}
       className={`command-alert severity-${alert.severity}${closed.has(id) ? ' resolved' : ''}`}>
       <div className="panel-heading">
-        <strong>Severity {alert.severity} · {alert.severity === 1 ? 'Unsafe separation' : 'Conflict'}</strong>
+        <strong>Severity {alert.severity} · {alert.severity === 0 ? 'Emergency' : alert.severity === 1 ? 'Unsafe separation' : 'Conflict'}</strong>
         <span className="tag">{closed.get(id)?.ended ? 'Ended' : closed.has(id) ? 'Resolved' : 'Active'}</span>
       </div>
       <p>{alert.detail}</p>

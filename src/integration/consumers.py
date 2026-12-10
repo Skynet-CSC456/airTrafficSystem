@@ -27,7 +27,7 @@ def consume(db, team, *, limit=100):
     """Atomically apply/ack once per message, even if an inbox was read elsewhere."""
     if team not in (Team.RADAR, Team.COMMAND):
         raise ValueError('Only Radar and Command are integration consumers')
-    alerts = {'unsafe_separation': 'conflict_id', 'unsafe_separation_resolved': 'conflict_id',
+    alerts = {'emergency': 'event_id', 'unsafe_separation': 'conflict_id', 'unsafe_separation_resolved': 'conflict_id',
               'unsafe_separation_ended': 'conflict_id', 'conflict': 'event_id', 'conflict_resolved': 'event_id'}
     types = RESPONSE_TYPES + tuple(alerts) if team == Team.COMMAND else RESPONSE_TYPES
     placeholders = ','.join('?' for _ in types)
@@ -85,3 +85,26 @@ def consume(db, team, *, limit=100):
             db.connection.execute('UPDATE messages SET read_at=CURRENT_TIMESTAMP WHERE id=?', (message.id,))
             count += 1
     return count
+
+
+def consume_emergencies(db, tower_factory):
+    """Record receipt, priority and Command notification in one transaction."""
+    from src.shared.geometry import AIRPORT_ID
+
+    pending = db.connection.execute("""SELECT id FROM messages
+        WHERE sender_team='radar' AND recipient_team='tower' AND message_type='emergency'
+        AND NOT EXISTS (SELECT 1 FROM integration_receipts WHERE consumer='tower'
+                        AND message_id=messages.id) ORDER BY id LIMIT 100""").fetchall()
+    if not pending:
+        return
+    tower = tower_factory(db)
+    for row in pending:
+        with db.transaction():
+            receipt = db.connection.execute(
+                "INSERT OR IGNORE INTO integration_receipts(consumer,message_id,received_at) VALUES ('tower',?,?)",
+                (row[0], utc_now()))
+            if receipt.rowcount:
+                msg = db.receive_messages(Team.TOWER, message_id=row[0], mark_as_read=True)[0]
+                tower.prioritize_emergency(msg.metadata['aircraft_id'], AIRPORT_ID)
+                db.send_message(Team.TOWER, Team.COMMAND, msg.content,
+                                message_type='emergency', metadata=msg.metadata)

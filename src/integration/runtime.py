@@ -3,7 +3,7 @@ import threading
 from contextlib import closing
 from src.db import create_database, Team
 from src.tower.occupancy import process_requests_with_occupancy as process_requests
-from src.integration.consumers import consume
+from src.integration.consumers import consume, consume_emergencies
 from src.radar.conflicts import process_conflict_resolutions, send_conflict_signals
 from src.radar.messaging import save_request
 from src.radar.separation import process_unsafe_separation
@@ -40,6 +40,7 @@ class Runtime:
         return self
 
     def _tower_cycle(self, db):
+        consume_emergencies(db, self.application.tower_factory)
         if self.separation_r2:
             run_cycle(db, self.application.tower_factory(db))
         else:

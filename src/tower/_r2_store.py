@@ -20,7 +20,7 @@ class R2RequestStore(RequestStore):
         return self._connection.execute("""SELECT r.* FROM tower_requests AS r
             LEFT JOIN tower_r2_queue AS q USING (request_id)
             WHERE r.airport_id=? AND r.outcome='queued'
-            ORDER BY q.rank IS NULL, q.rank, r.sequence""", (airport_id,)).fetchall()
+            ORDER BY EXISTS (SELECT 1 FROM shared_state WHERE key='emergency:' || r.aircraft_id) DESC, q.rank IS NULL, q.rank, r.sequence""", (airport_id,)).fetchall()
 
     def queue_position(self, airport_id, sequence):
         return next(index for index, row in enumerate(self.queued_rows(airport_id), 1)

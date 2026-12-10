@@ -55,6 +55,8 @@ def make_server(app, host='127.0.0.1', port=8765, frontend=None):
                 if not isinstance(payload,dict):raise InputError('JSON body must be an object')
                 with app.mutation(self.headers.get('X-Demo-Generation')):
                     path=urlsplit(self.path).path
+                    if self.command=='POST' and path=='/api/emergencies':
+                        return self.json_response(201, app.report_emergency(payload))
                     if self.command=='POST' and path=='/api/reset':
                         if payload:raise InputError('Reset body must be empty')
                         return self.json_response(200,app.reset())
