@@ -14,8 +14,8 @@ class TowerR3Service(TowerR2Service):
 
     _request_store_class = R3RequestStore
 
-    def _priority_rows(self, airport_id):
-        return self._requests.ordinary_queued_rows(airport_id)
+    def _priority_floor(self, decision):
+        return self._requests.priority_floor(decision["airport_id"], decision["aircraft_id"])
 
     def _save(self, row, outcome, *, runway_id=None, reason=None):
         result = super()._save(row, outcome, runway_id=runway_id, reason=reason)

@@ -90,8 +90,8 @@ class TowerR2Service(OccupancyTowerService):
                     completed.append(super().complete_request(request_id))
             return completed
 
-    def _priority_rows(self, airport_id):
-        return self._requests.queued_rows(airport_id)
+    def _priority_floor(self, decision):
+        return 0
 
     def _prioritize(self, decision, event):
         """REQ-TWR-010: apply one nonemergency priority increase to the real queue."""
@@ -105,9 +105,10 @@ class TowerR2Service(OccupancyTowerService):
         change = advance - previous
         send_r2_message(self._db, Team.COMMAND, 'conflict', 'Conflict', {**response, 'severity': 2})
         if change > 0:
-            request_ids = [row['request_id'] for row in self._priority_rows(decision['airport_id'])]
-            if event['request_id'] in request_ids:
-                order = advance_in_queue(request_ids, event['request_id'], change)
+            floor = self._priority_floor(decision)
+            if floor is not None:
+                request_ids = [row['request_id'] for row in self._requests.queued_rows(decision['airport_id'])]
+                order = advance_in_queue(request_ids, event['request_id'], change, floor=floor)
                 self._requests.save_order(order, event['request_id'], advance)
                 self._promote(decision['airport_id'])
         applied = {**response, 'timestamp': datetime.now(timezone.utc).isoformat()}

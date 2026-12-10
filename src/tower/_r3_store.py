@@ -23,9 +23,9 @@ class R3RequestStore(R2RequestStore):
         return sorted(super().queued_rows(airport_id),
                       key=lambda row: -order.get(row["aircraft_id"], 0))
 
-    def ordinary_queued_rows(self, airport_id):
+    def priority_floor(self, airport_id, aircraft_id):
         order = self._emergency_order(airport_id)
-        return [row for row in super().queued_rows(airport_id) if row["aircraft_id"] not in order]
+        return None if aircraft_id in order else len(order)
 
     def consume_emergency_priority(self, aircraft_id):
         self._connection.execute("DELETE FROM shared_state WHERE key=?",

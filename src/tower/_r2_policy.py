@@ -9,12 +9,15 @@ SEPARATION_DEGREES = 0.1
 RUNWAY_DELAY_SECONDS = 30
 
 
-def advance_in_queue(request_ids, request_id, positions):
-    """Move only the named request, preserving the other requests' relative order."""
+def advance_in_queue(request_ids, request_id, positions, *, floor=0):
+    """Move only the named request, preserving the other requests' relative order.
+
+    ``floor`` is the first index it may take (the places ahead are for emergencies).
+    """
     ordered = list(request_ids)
     index = ordered.index(request_id)
     ordered.pop(index)
-    ordered.insert(max(0, index - positions), request_id)
+    ordered.insert(max(floor, index - positions), request_id)
     return ordered
 
 
