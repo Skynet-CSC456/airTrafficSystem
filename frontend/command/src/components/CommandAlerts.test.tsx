@@ -73,3 +73,35 @@ it.each([
   expect(screen.getAllByText('Active', {exact:true})).toHaveLength(1);
   expect(screen.queryByText('Resolved', {exact:true})).not.toBeInTheDocument();
 });
+
+it.each(['hijacking', 'sick_passenger'])(
+  'handles a Tower %s emergency from first alert through resolution',
+  (reason) => {
+    const base = {
+      sender: 'tower', recipient: 'command', status: 'received',
+      content: '', receipt: null, sent_at: '2026-12-10T17:00:00',
+    };
+    const conflict: Event = { ...base, id: 1, message_type: 'conflict',
+      metadata: { event_id: 'fuel', aircraft_id: 'B200', reason: 'low_fuel' } };
+    const separation: Event = { ...base, id: 2, message_type: 'unsafe_separation',
+      metadata: { conflict_id: 'near', aircraft_ids: ['C300', 'D400'] } };
+    const emergency: Event = { ...base, id: 3, message_type: 'emergency',
+      metadata: { event_id: 'urgent', request_id: 'req1', aircraft_id: 'A123', reason } };
+    const events = [conflict, separation, emergency, { ...emergency, id: 4 }];
+    const { rerender } = render(<CommandAlerts events={events} />);
+
+    const rows = screen.getAllByRole('listitem');
+    expect(rows).toHaveLength(3);
+    expect(rows[0]).toHaveTextContent('Severity 0 · Emergency');
+    expect(rows[0]).toHaveTextContent(`A123 · ${reason.replaceAll('_', ' ')}`);
+    expect(rows[1]).toHaveTextContent('Severity 1 · Unsafe separation');
+    expect(rows[2]).toHaveTextContent('Severity 2 · Conflict');
+
+    const resolved = { ...emergency, id: 5, message_type: 'emergency_resolved' };
+    rerender(<CommandAlerts events={[...events, resolved]} />);
+    const updated = screen.getAllByRole('listitem');
+    expect(updated[0]).toHaveTextContent('Severity 1');
+    expect(updated[2]).toHaveTextContent('Emergency');
+    expect(updated[2]).toHaveTextContent('Resolved');
+  }
+);

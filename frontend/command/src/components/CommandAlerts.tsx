@@ -2,6 +2,12 @@ import { buildCommandAlerts } from '../commandAlertModel';
 import { useEffect, useRef, useState } from 'react';
 import { api, type Event } from '../api';
 
+function alertLabel(severity: number) {
+  if (severity === 0) return 'Emergency';
+  if (severity === 1) return 'Unsafe separation';
+  return 'Conflict';
+}
+
 export function CommandAlerts({ events, compact = false, acknowledgedAlerts }: { events: Event[]; compact?: boolean; acknowledgedAlerts?: string[] }) {
   const [acknowledged, setAcknowledged] = useState<Set<string>>(() => new Set(acknowledgedAlerts ?? []));
   const [soundEnabled, setSoundEnabled] = useState(false);
@@ -47,13 +53,14 @@ export function CommandAlerts({ events, compact = false, acknowledgedAlerts }: {
       audio.currentTime = 0;
     };
   }, [compact, shouldPlay]);
+
   if (compact) {
     const activeRows = rows.filter(([id]) => !closed.has(id));
     return <div className="heading-alert" aria-live="polite">
       {activeRows.length === 0
         ? <span className="heading-alert-clear">No active alerts</span>
         : activeRows.slice(0, 2).map(([id, alert]) => <div className={`heading-alert-item severity-${alert.severity}`} key={id}>
-            <strong>{alert.severity === 1 ? 'Unsafe separation' : 'Conflict'}</strong>
+            <strong>{alertLabel(alert.severity)}</strong>
             <span>{alert.detail}</span>
           </div>)}
     </div>;
@@ -72,7 +79,7 @@ export function CommandAlerts({ events, compact = false, acknowledgedAlerts }: {
     <ul className="command-alert-list" aria-live="polite">{rows.map(([id, alert]) => <li key={id}
       className={`command-alert severity-${alert.severity}${closed.has(id) ? ' resolved' : ''}`}>
       <div className="panel-heading">
-        <strong>Severity {alert.severity} · {alert.severity === 1 ? 'Unsafe separation' : 'Conflict'}</strong>
+        <strong>Severity {alert.severity} · {alertLabel(alert.severity)}</strong>
         <span className="tag">{closed.get(id)?.ended ? 'Ended' : closed.has(id) ? 'Resolved' : 'Active'}</span>
       </div>
       <p>{alert.detail}</p>
