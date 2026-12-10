@@ -1,9 +1,9 @@
 """REQ-TWR-013: Tower R3 emergency prioritization."""
 
-from datetime import datetime
+from datetime import datetime, timezone
 
 from src.db import Team
-from src.tower._r3_protocol import applied_timestamp, send_r3_message
+from src.tower._r3_protocol import send_r3_message
 from src.tower.r2 import TowerR2Service
 
 
@@ -46,7 +46,10 @@ class TowerR3Service(TowerR2Service):
         )
         self._promote(decision["airport_id"])
 
-        applied = {**response, "timestamp": applied_timestamp()}
+        applied = {
+            **response,
+            "timestamp": datetime.fromtimestamp(self._clock(), timezone.utc).isoformat(),
+        }
         self._db.upsert_shared_state(
             "tower_r3_emergency:" + event["event_id"],
             {**applied, "active": True},
