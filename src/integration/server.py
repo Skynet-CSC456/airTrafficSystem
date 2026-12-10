@@ -58,12 +58,18 @@ def make_server(app, host='127.0.0.1', port=8765, frontend=None):
                     if self.command=='POST' and path=='/api/reset':
                         if payload:raise InputError('Reset body must be empty')
                         return self.json_response(200,app.reset())
+                    if self.command=='POST' and path.startswith('/api/alerts/') and path.endswith('/acknowledge'):
+                        if payload:raise InputError('Acknowledgment body must be empty')
+                        conflict_id=unquote(path[len('/api/alerts/'):-len('/acknowledge')])
+                        return self.json_response(200,app.acknowledge_alert(conflict_id))
                     if self.command=='POST' and path=='/api/aircraft':
                         return self.json_response(201,app.create_aircraft(payload))
                     if self.command=='PATCH' and path.startswith('/api/aircraft/'):
                         return self.json_response(200,app.update_aircraft(unquote(path[len('/api/aircraft/'):]),payload))
                     if self.command=='POST' and path=='/api/requests':
                         return self.json_response(202,app.request_clearance(payload))
+                    if self.command=='POST' and path=='/api/conflict-mode':
+                        return self.json_response(200,app.set_conflict_mode(payload))
                     if self.command=='POST' and path=='/api/hold':
                         return self.json_response(200,app.hold(payload))
                     if self.command=='POST' and path.startswith('/api/operations/') and path.endswith('/begin'):
@@ -88,7 +94,8 @@ def main():
     parser.add_argument('--database',required=True)
     parser.add_argument('--port',type=int,default=8765)
     parser.add_argument('--frontend',type=Path)
-    parser.add_argument('--separation-r2',action='store_true')
+    parser.add_argument('--separation-r2',action=argparse.BooleanOptionalAction,default=True,
+                        help='Enable Tower/Radar unsafe-separation detection (use --no-separation-r2 to disable)')
     args=parser.parse_args()
     options = {"tower_factory": TowerR2Service} if args.separation_r2 else {}
     app=Application(args.database, **options)

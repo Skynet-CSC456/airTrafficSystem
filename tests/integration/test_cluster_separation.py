@@ -43,6 +43,10 @@ def test_cluster_resolves_in_real_workers_and_command_receives_each_alert(tmp_pa
         acknowledgments = [e for e in state['events'] if e['sender']=='radar'
                            and e['message_type']=='unsafe_separation_resolved' and e['status']=='processed']
         assert {e['metadata']['conflict_id'] for e in acknowledgments} == {o['conflict_id'] for o in orders}
+        assert {e['metadata']['correction_id'] for e in resolved} == {o['correction_id'] for o in orders}
+        for event in resolved:
+            order = next(o for o in orders if o['correction_id'] == event['metadata']['correction_id'])
+            assert order['aircraft_id'] in event['metadata']['aircraft_ids']
         with closing(create_database(path)) as db:
             persisted = AircraftStore(db).list()
             assert not any(unsafe_separation(a,b) for a,b in combinations(persisted,2))

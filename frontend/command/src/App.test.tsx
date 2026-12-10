@@ -75,3 +75,28 @@ it('resets one map/form subtree completely without duplicate keys after repeated
   expect(container.querySelector('.top-grid')!.children[1]).toHaveClass('aircraft-form');
   expect(errors.mock.calls.some(args=>args.some(value=>String(value).includes('same key')))).toBe(false);
 });
+
+it('updates the conflict processing setting through the API and renders backend state', async () => {
+  const user = (await import('@testing-library/user-event')).default.setup();
+  let mode: 'normal' | 'demo' = 'normal';
+  vi.spyOn(api, 'state').mockImplementation(async () => ({
+    conflict_mode: mode,
+    airport: { airport_id:'SKYNET', name:'Skynet', latitude:40.6413, longitude:-73.7781, runways:[],
+      geometry:{north:40.65,south:40.63,east:-73.76,west:-73.79,rule:'demo',
+        viewport:{north:40.67,south:40.61,east:-73.74,west:-73.81}} },
+    aircraft:[], requests:[], queue:[], events:[], workers:{}, system_status:'normal',
+  }));
+  const update = vi.spyOn(api, 'setConflictMode').mockImplementation(async next => {
+    mode = next;
+    return {mode};
+  });
+  render(<App/>);
+  const select = await screen.findByRole('combobox', {name:'Conflict processing'});
+  expect(select).toHaveValue('normal');
+  await user.selectOptions(select, 'demo');
+  expect(update).toHaveBeenCalledWith('demo');
+  expect(select).toHaveValue('demo');
+  await user.selectOptions(select, 'normal');
+  expect(update).toHaveBeenCalledWith('normal');
+  expect(select).toHaveValue('normal');
+});

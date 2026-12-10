@@ -1,8 +1,8 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { AirportMap } from './AirportMap';
-import { naturalOrder } from './airportLayout';
+import { airportProjection, naturalOrder } from './airportLayout';
 import type { Airport, Aircraft } from '../api';
 const airport: Airport = { airport_id: 'SKYNET', name: 'Skynet', latitude: 40.6413, longitude: -73.7781, geometry: { south: 40.6313, north: 40.6513, west: -73.7881, east: -73.7681, rule: 'demo', viewport: { south: 40.6233, north: 40.6593, west: -73.7921, east: -73.7641 } }, runways: ['R11','R2','R10','R1'].map(id => ({ id, runway_id: id, available: true, open: true, mode: 'mixed', request_id: null, aircraft_id: null, points: [{ latitude: 40.6483, longitude: -73.7881 + .0005 + (Number(id.slice(1)) - .5) * .019 / 20 }, { latitude: 40.6353, longitude: -73.7881 + .0005 + (Number(id.slice(1)) - .5) * .019 / 20 }] })) };
 it('sorts numeric and arbitrary runway identifiers stably', () => {
@@ -134,4 +134,75 @@ it.each([.75,1,1.1])('keeps labels centered/readable at %s zoom during motion', 
   label=container.querySelector('[data-aircraft="ABC456"] text')!;
   expect(label.getAttribute('x')).toBe('0');
   expect(svg.getAttribute('viewBox')).toBe(view);
+});
+
+function airborne(id: string, latitude = 40.6563, longitude = -73.7781): Aircraft {
+  return { id, status:'Airborne', altitude:500, classification:'outside', latitude, longitude } as Aircraft;
+}
+
+it('keeps existing overlapping markers stable when a new ID sorts earlier and fans inward at the map edge', () => {
+  const first = airborne('SK12', 40.65, -73.75);
+  const newcomer = airborne('SK11', first.latitude, first.longitude);
+  const { container, rerender } = render(<AirportMap airport={airport} aircraft={[first]}/>);
+  const marker = (id: string) => container.querySelector(`[data-aircraft="${id}"]`)?.getAttribute('transform');
+  const initial = marker(first.id);
+  rerender(<AirportMap airport={airport} aircraft={[newcomer, { ...first }]}/>);
+  expect(marker(first.id)).toBe(initial);
+  expect(marker(newcomer.id)).toBe(`translate(968,${airportProjection(airport).y(first.latitude)})`);
+  expect(marker(newcomer.id)).not.toBe(initial);
+  rerender(<AirportMap airport={airport} aircraft={[{ ...first }, { ...newcomer }]}/>);
+  expect(marker(first.id)).toBe(initial);
+  expect(marker(newcomer.id)).not.toBe(initial);
+});
+
+it('starts a new marker at its Radar position and discards animation history when an ID leaves the map data', () => {
+  const first = airborne('REUSED');
+  const newcomer = airborne('constructor', 40.647, -73.776);
+  const { container, rerender } = render(<AirportMap airport={airport} aircraft={[first]}/>);
+  const marker = (id: string) => container.querySelector(`[data-aircraft="${id}"]`)?.getAttribute('transform');
+  const { x, y } = airportProjection(airport);
+  rerender(<AirportMap airport={airport} aircraft={[newcomer]}/>);
+  expect(marker(newcomer.id)).toBe(`translate(${x(newcomer.longitude)},${y(newcomer.latitude)})`);
+  const returned = { ...first, latitude:40.648, longitude:-73.775 };
+  rerender(<AirportMap airport={airport} aircraft={[newcomer, returned]}/>);
+  expect(marker(returned.id)).toBe(`translate(${x(returned.longitude)},${y(returned.latitude)})`);
+});
+
+it('animates Radar updates from the last displayed position, including a correction interrupted by another update', () => {
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(1000);
+  try {
+    const first = airborne('SK11');
+    const initial = [first];
+    const { container, rerender } = render(<AirportMap airport={airport} aircraft={initial} now={1000}/>);
+    const marker = () => container.querySelector('[data-aircraft="SK11"]')?.getAttribute('transform');
+    const origin = marker();
+    const corrected = { ...first, latitude:40.645 };
+    rerender(<AirportMap airport={airport} aircraft={[corrected]} now={1000}/>);
+    expect(marker()).toBe(origin);
+    clock.mockReturnValue(7000);
+    const other = airborne('SK12', 40.65, -73.77);
+    rerender(<AirportMap airport={airport} aircraft={[{ ...corrected }, other]} now={7000}/>);
+    const { x, y } = airportProjection(airport);
+    const midpoint = `translate(${x(first.longitude)},${y(first.latitude + (corrected.latitude - first.latitude) / 2)})`;
+    expect(marker()).toBe(midpoint);
+    const latest = { ...corrected, latitude:40.638 };
+    rerender(<AirportMap airport={airport} aircraft={[latest, other]} now={7000}/>);
+    expect(marker()).toBe(midpoint);
+    rerender(<AirportMap airport={airport} aircraft={[{ ...latest }, { ...other }]} now={19000}/>);
+    expect(marker()).toBe(`translate(${x(latest.longitude)},${y(latest.latitude)})`);
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+it('styles only backend-declared clearing runways amber and transitions directly to occupied', () => {
+  const occupied = { ...airport.runways[0], available:false, aircraft_id:'DEPARTURE' };
+  const clearing = { ...occupied, release_eligible_at:130 };
+  const { container, rerender } = render(<AirportMap airport={{ ...airport, runways:[clearing, airport.runways[1]] }} aircraft={[]} now={131000}/>);
+  const runway = (id: string) => container.querySelector(`[data-runway="${id}"]`);
+  expect(runway(clearing.id)).toHaveAttribute('data-runway-state', 'clearing');
+  expect(runway(airport.runways[1].id)).toHaveAttribute('data-runway-state', 'available');
+  rerender(<AirportMap airport={{ ...airport, runways:[{ ...occupied, aircraft_id:'NEXT' }] }} aircraft={[]} now={131000}/>);
+  expect(runway(clearing.id)).toHaveAttribute('data-runway-state', 'occupied');
+  expect(runway(clearing.id)?.querySelector('rect')).toHaveAttribute('fill', '#751f29');
 });

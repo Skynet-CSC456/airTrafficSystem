@@ -14,7 +14,7 @@ export function eventPresentation(event: Event) {
     const id = metadata.aircraft_id;
     label = `${title} ${outcome}`;
     if (outcome === 'completed') description = `${id} completed ${operation}${runway}`;
-    else if (outcome === 'cleared') description = `${id} cleared for ${operation}${runway}`;
+    else if (outcome === 'cleared') description = `${id} assigned ${metadata.runway_id ?? 'a runway'} for ${operation}`;
     else if (outcome === 'queued') description = `${id} waiting for ${operation}${'queue_position' in metadata && metadata.queue_position ? ` · Queue ${metadata.queue_position}` : ''}`;
     else if (outcome === 'rejected') description = `${id} ${operation} request rejected${'reason' in metadata && metadata.reason ? `: ${metadata.reason}` : ''}`;
     else description = `${id} requested ${operation}`;
@@ -46,7 +46,7 @@ export function eventPresentation(event: Event) {
     const before = metadata.previous_queue_position;
     const after = metadata.new_queue_position;
     const advanced = metadata.positions_advanced;
-    label = `Conflict · ${metadata.event_id.slice(0, 8)}`;
+    label = `Ref ${metadata.event_id.slice(-8)}`;
     if (event.sender === 'tower' && event.recipient === 'command' && event.message_type === 'conflict_resolved' &&
         before != null && after != null && advanced != null && advanced > 0 && before - after === advanced) {
       description = `${metadata.aircraft_id} moved from position ${before} → ${after} · Advanced ${advanced} due to ${metadata.reason.replaceAll('_', ' ')}`;

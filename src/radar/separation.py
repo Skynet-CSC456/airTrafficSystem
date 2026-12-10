@@ -49,7 +49,7 @@ def process_unsafe_separation(db: MessageDatabase, *, now: datetime | None = Non
     store = AircraftStore(db)
     with db.transaction():
         moved = []
-        for _, _, metadata in unprocessed_tower_messages(db, PROCESSED_KEY, (CHANGE_POSITION_TYPE,)):
+        for _, _, metadata in unprocessed_tower_messages(db, PROCESSED_KEY, (CHANGE_POSITION_TYPE,), now=now):
             aircraft_id, conflict_id = metadata.get("aircraft_id"), metadata.get("conflict_id")
             latitude, longitude = metadata.get("latitude"), metadata.get("longitude")
             if (not isinstance(conflict_id, str) or not conflict_id

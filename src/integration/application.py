@@ -10,10 +10,12 @@ from src.integration.lifecycle import Lifecycle, validate_creation, runway_path
 from src.db import create_database, Team
 from src.radar.aircraft import AircraftState, AircraftStore
 from src.radar.position_update import update_aircraft_position
+from src.tower.r2 import TowerR2Service
 from src.tower.occupancy import OccupancyTowerService as TowerService
 from src.shared.transactions import atomic_radar
 from src.integration.demo_reset import DEFAULT_RESET_ROOT, initialize_demo, generation, reset_demo, assert_safe_path
 from src.command.dashboard import build_dashboard_snapshot
+from src.shared.conflict_mode import MODE_KEY, conflict_mode
 from src.shared.geometry import AIRPORT_ID, NAME, LATITUDE, LONGITUDE, GEOMETRY, classify, natural_key
 from src.integration.consumers import initialize_receipts
 
@@ -77,6 +79,30 @@ class Application:
             except PermissionError as exc:
                 raise InputError(str(exc),403) from exc
             return self.snapshot()
+
+    def acknowledge_alert(self, conflict_id):
+        identifier(conflict_id, 'Conflict ID')
+        with self.lock, closing(create_database(self.database)) as db:
+            with db.transaction():
+                match = db.get_shared_state('tower_r2_conflict:' + conflict_id)
+                if match is None:
+                    match = next((row for row in db.list_shared_state(category='tower_r2_separation')
+                                  if row['payload'].get('conflict_id') == conflict_id), None)
+                if match is None:
+                    raise InputError('Unknown alert', 404)
+                payload = match['payload']
+                if not payload.get('active', False):
+                    raise InputError('Alert is already resolved', 409)
+                db.upsert_shared_state('command_alert_ack:' + conflict_id, {'id': conflict_id},
+                                       category='command_alert_ack')
+            return self.snapshot()
+
+    def set_conflict_mode(self, payload):
+        if payload.keys() != {'mode'} or payload['mode'] not in ('normal', 'demo'):
+            raise InputError('Conflict mode must be normal or demo')
+        with self.lock, closing(create_database(self.database)) as db:
+            db.upsert_shared_state(MODE_KEY, payload, category='demo_settings')
+        return {'mode': payload['mode']}
 
     def create_aircraft(self, payload):
         identifier(payload.get('id'), 'Aircraft ID')
@@ -236,10 +262,12 @@ class Application:
                 airport['runways'].sort(key=lambda r:natural_key(r['id']))
                 occupancy = tower.occupancy(airport_id=AIRPORT_ID)
                 owners = {r['runway_id']:r for r in occupancy}
+                release_deadlines = tower.pending_release_deadlines() if isinstance(tower, TowerR2Service) else {}
                 for runway in airport['runways']:
                     if runway['id'] in owners:
                         runway['stationary'] = owners[runway['id']]
                         runway['aircraft_id'] = owners[runway['id']]['aircraft_id']
+                    runway['release_eligible_at'] = release_deadlines.get(runway['request_id'])
                     runway['points'] = runway_path(db,airport,runway['id'])
                 flights = {r['payload']['request_id']:r['payload'] for r in db.list_shared_state(category='flight')}
                 hold = db.get_shared_state('demo:hold')
@@ -272,10 +300,14 @@ class Application:
                 return {'generation':generation(db)['token'],'airport':{**airport,'name':NAME,'geometry':GEOMETRY},'aircraft':aircraft,
                         'requests':domain['requests'],'queue':tower.list_queue(AIRPORT_ID),
                         'events':sorted(messages,key=lambda m:m['id'])[-200:],
+                        'conflict_mode':conflict_mode(db),
+                        'acknowledged_alerts':[row['payload']['id']
+                            for row in db.list_shared_state(category='command_alert_ack')],
                         'alert_events':sorted((event for event in messages if event['sender']=='tower'
                             and event['recipient']=='command' and event['status']=='received'
                             and event['message_type'] in ('conflict','conflict_resolved',
-                                                          'unsafe_separation','unsafe_separation_resolved')),
+                                                          'unsafe_separation','unsafe_separation_resolved',
+                                                          'unsafe_separation_ended')),
                             key=lambda event:event['id']),
                         'hold_operations':hold['payload']['enabled'] if hold else False,
                         'system_status':command['system_status'],
