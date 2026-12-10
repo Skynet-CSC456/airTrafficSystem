@@ -7,7 +7,7 @@ from src.integration.consumers import consume
 from src.radar.conflicts import process_conflict_resolutions, send_conflict_signals
 from src.radar.messaging import save_request
 from src.radar.separation import process_unsafe_separation
-from src.tower.r2_worker import run_cycle
+from src.tower.r3_worker import run_cycle
 
 
 class Runtime:
@@ -54,6 +54,13 @@ class Runtime:
                 save_request(db, decision['aircraft_id'], {
                     **decision, 'request_type': decision['operation'], 'status': decision['outcome'],
                 })
+            # A request Tower has not answered yet: an emergency waits for the answer.
+            for row in db.list_shared_state(category='runway_intent'):
+                intent = row['payload']
+                if db.get_shared_state('radar_request:' + intent['request_id']) is None:
+                    save_request(db, intent['aircraft_id'], {
+                        **intent, 'request_type': intent['operation'], 'status': 'requested',
+                    })
             process_conflict_resolutions(db)
             process_unsafe_separation(db)
             send_conflict_signals(db)

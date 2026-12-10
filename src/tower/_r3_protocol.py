@@ -3,10 +3,13 @@
 from datetime import datetime, timezone
 
 from src.db import Team
+from src.shared.conflict_mode import DEMO_DELAY_SECONDS, conflict_mode
 from src.tower._request_protocol import parse_request_metadata
 
 R3_INPUT_TYPES = ("emergency", "emergency_resolved")
 EMERGENCY_REASONS = ("hijacking", "sick_passenger")
+# request_id Radar sends for an emergency on an aircraft with no runway request.
+NO_REQUEST = "no-request"
 
 
 def parse_r3_event(message):
@@ -32,6 +35,9 @@ def parse_r3_event(message):
 
 def send_r3_message(db, recipient, message_type, content, payload):
     """Send a version-1 Tower R3 message."""
+    # Demo Mode holds Radar's confirmation back, as it does for conflicts.
+    if recipient == Team.RADAR and message_type == "emergency_priority_applied" and conflict_mode(db) == "demo":
+        payload = {**payload, "radar_ready_at": datetime.now(timezone.utc).timestamp() + DEMO_DELAY_SECONDS}
     return db.send_message(
         Team.TOWER,
         recipient,

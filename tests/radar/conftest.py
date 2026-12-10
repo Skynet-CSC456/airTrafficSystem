@@ -5,8 +5,8 @@ from datetime import datetime, timezone
 import pytest
 
 from src.db import Team, create_database
-from src.tower.r2 import TowerR2Service
-from src.tower.r2_worker import run_cycle
+from src.tower.r3 import TowerR3Service
+from src.tower.r3_worker import run_cycle
 
 AIRPORT = 'JFK'
 
@@ -16,7 +16,7 @@ class Tower:
 
     def __init__(self, db, runways):
         self.now = datetime.now(timezone.utc).timestamp()
-        self.service = TowerR2Service(db, clock=lambda: self.now)
+        self.service = TowerR3Service(db, clock=lambda: self.now)
         self.service.airports.create_airport(AIRPORT, 22000, 40.6413, -73.7781, list(runways))
         self.db = db
 

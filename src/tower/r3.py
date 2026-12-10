@@ -3,23 +3,26 @@
 from datetime import datetime, timezone
 
 from src.db import Team
-from src.tower._r3_protocol import send_r3_message
+from src.tower._r3_protocol import NO_REQUEST, send_r3_message
 from src.tower.r2 import TowerR2Service
 
 
 class TowerR3Service(TowerR2Service):
     """Add emergency priority while preserving the R1/R2 allocator."""
 
-    def _prioritize_emergency(self, decision, event):
-        if decision["outcome"] != "queued":
-            raise ValueError("Emergency priority requires a currently queued request")
+    def _emergency_request_ids(self):
+        return {
+            row["payload"]["request_id"]
+            for row in self._db.list_shared_state(category="tower_r3_emergency")
+        }
 
+    def _prioritize_emergency(self, decision, event):
         response = {
             key: event[key]
             for key in ("event_id", "request_id", "aircraft_id", "reason", "timestamp")
         }
 
-        # Alerting starts as soon as Tower receives Radar's emergency message.
+        # Command is alerted wherever the aircraft is, queued or not.
         send_r3_message(
             self._db,
             Team.COMMAND,
@@ -28,23 +31,23 @@ class TowerR3Service(TowerR2Service):
             {**response, "severity": 0},
         )
 
-        request_ids = [
-            row["request_id"]
-            for row in self._requests.queued_rows(decision["airport_id"])
-        ]
-        if event["request_id"] not in request_ids:
-            raise ValueError("Emergency request is not in the active queue")
-        order = [event["request_id"]] + [
-            request_id for request_id in request_ids if request_id != event["request_id"]
-        ]
-
-        # Preserve any non-emergency R2 advancement already recorded for this request.
-        self._requests.save_order(
-            order,
-            event["request_id"],
-            self._requests.advance_for(event["request_id"]),
-        )
-        self._promote(decision["airport_id"])
+        emergencies = self._emergency_request_ids()
+        queued = decision is not None and decision["outcome"] == "queued"
+        if queued and event["request_id"] not in emergencies:
+            request_ids = [
+                row["request_id"]
+                for row in self._requests.queued_rows(decision["airport_id"])
+            ]
+            # Top of the queue, behind only emergencies received earlier.
+            order = [item for item in request_ids if item != event["request_id"]]
+            order.insert(sum(item in emergencies for item in order), event["request_id"])
+            # Preserve any non-emergency R2 advancement already recorded for this request.
+            self._requests.save_order(
+                order,
+                event["request_id"],
+                self._requests.advance_for(event["request_id"]),
+            )
+            self._promote(decision["airport_id"])
 
         applied = {
             **response,
@@ -108,6 +111,8 @@ class TowerR3Service(TowerR2Service):
             if not self._requests.record_event(event):
                 return
             decision = self.get_decision(event["request_id"])
-            if decision is None or decision["aircraft_id"] != event["aircraft_id"]:
+            if event["request_id"] != NO_REQUEST and (
+                decision is None or decision["aircraft_id"] != event["aircraft_id"]
+            ):
                 raise ValueError("R3 request does not belong to this aircraft")
             self._prioritize_emergency(decision, event)

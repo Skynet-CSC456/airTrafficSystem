@@ -2,7 +2,7 @@ import type { Event } from './api';
 
 export function buildCommandAlerts(events: Event[]) {
   const closed = new Map<string, { time: string; ended: boolean; detail: string }>();
-  const alerts = new Map<string, { event: Event; severity: number; detail: string }>();
+  const alerts = new Map<string, { event: Event; severity: number; title: string; detail: string }>();
   for (const event of events) {
     const data = event.metadata;
     if (!data || event.sender !== 'tower' || event.recipient !== 'command' || event.status !== 'received') continue;
@@ -11,7 +11,7 @@ export function buildCommandAlerts(events: Event[]) {
       if (event.message_type !== 'unsafe_separation' && event.message_type !== 'unsafe_separation_resolved' &&
           event.message_type !== 'unsafe_separation_ended') continue;
     } else if (!('event_id' in data) ||
-      (event.message_type !== 'conflict' && event.message_type !== 'conflict_resolved')) continue;
+      !['conflict', 'conflict_resolved', 'emergency', 'emergency_resolved'].includes(event.message_type)) continue;
     if (!separation && !('event_id' in data)) continue;
     const id = separation ? data.conflict_id : data.event_id;
     const ended = event.message_type === 'unsafe_separation_ended';
@@ -22,7 +22,9 @@ export function buildCommandAlerts(events: Event[]) {
       if (!closed.has(id)) closed.set(id, { time: event.sent_at, ended, detail });
     } else if (!alerts.has(id)) {
       const detail = separation ? data.aircraft_ids?.join(' and ') ?? '' : `${data.aircraft_id} · ${data.reason.replaceAll('_', ' ')}`;
-      alerts.set(id, {event, severity: separation ? 1 : 2, detail});
+      const emergency = event.message_type === 'emergency';
+      alerts.set(id, {event, severity: emergency ? 0 : separation ? 1 : 2,
+        title: separation ? 'Unsafe separation' : emergency ? 'Emergency' : 'Conflict', detail});
     }
   }
   const rows = [...alerts].sort(([a, x], [b, y]) =>

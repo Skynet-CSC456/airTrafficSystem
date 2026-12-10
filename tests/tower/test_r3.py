@@ -176,3 +176,38 @@ def test_r3_service_keeps_existing_r2_conflict_behavior(system):
     assert queue(tower) == ["A", "C", "B"]
     conflict, = messages(db, Team.COMMAND, "conflict")
     assert conflict.metadata["severity"] == 2
+
+
+def emergency(db, name, event_id, reason="hijacking", request_id=None):
+    radar_event(db, "emergency", event_id, request_id=request_id or name,
+                aircraft_id=name, reason=reason)
+
+
+def queued_abc(tower, store):
+    for name in "ABC":
+        plane(store, name)
+        tower.request_runway(name, name, "JFK", "landing")
+
+
+def test_later_emergency_and_conflicts_stay_behind_earlier_emergencies(system):
+    db, tower, store = system
+    queued_abc(tower, store)
+    emergency(db, "B", "first")
+    emergency(db, "C", "second", reason="sick_passenger")
+    run_cycle(db, tower)
+    assert queue(tower) == ["B", "C", "A"]
+    for name in ("A", "C"):
+        radar_event(db, "conflict", "fuel-" + name, request_id=name, aircraft_id=name,
+                    reason="low_fuel", emergency=False)
+    run_cycle(db, tower)
+    assert queue(tower) == ["B", "C", "A"]
+
+
+def test_emergency_without_a_runway_request_still_alerts(system):
+    db, tower, store = system
+    plane(store, "Z")
+    emergency(db, "Z", "unrequested", request_id="no-request")
+    run_cycle(db, tower)
+    alert, = messages(db, Team.COMMAND, "emergency")
+    assert (alert.metadata["aircraft_id"], alert.metadata["severity"]) == ("Z", 0)
+    assert not messages(db, Team.RADAR, "tower_r3_rejected")
