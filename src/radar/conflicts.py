@@ -4,7 +4,8 @@ Radar detects conflicts from each aircraft's reported delay and fuel, and from a
 declared emergency (REQ-TWR-013); the rules (2 hours late, 4 hours late, low
 fuel, emergency) are in conflict_rules.py. All follow the same lifecycle.
 
-While an aircraft's landing request is queued at Tower, Radar sends a version-1
+While an aircraft's landing request is queued at Tower (for an emergency, while
+the emergency is declared, queued or not), Radar sends a version-1
 ``conflict`` message for each open conflict every second until Tower sends
 ``conflict_priority_applied`` (REQ-TWR-010). Every repeat of one conflict carries
 the same ``event_id``, so Tower applies it once. Radar then records the
@@ -34,6 +35,7 @@ SEND_TOLERANCE = timedelta(milliseconds=100)
 RECENT_MESSAGE_IDS = 120  # sent message IDs kept per conflict, to match Tower's rejections
 REPLIES_PROCESSED_KEY = "radar:conflict_replies_processed_through"
 CONFLICT_CATEGORY = "conflict"
+NO_REQUEST = "no-request"  # request_id for an emergency on an aircraft with no runway request
 
 
 def conflict_key(aircraft_id: str, reason: str) -> str:
@@ -52,6 +54,13 @@ def _queued_landings(db: MessageDatabase) -> dict[str, str]:
     }
 
 
+def _emergency_request_id(request: dict | None) -> str | None:
+    """The request an emergency is reported against; None while Tower has yet to answer one."""
+    if request is None:
+        return NO_REQUEST
+    return None if request.get("status") == "requested" else request["request_id"]
+
+
 def _forget(db: MessageDatabase, key: str) -> None:
     with db.transaction():
         db.connection.execute("DELETE FROM shared_state WHERE key = ?", (key,))
@@ -61,7 +70,7 @@ def send_conflict_signals(db: MessageDatabase, *, now: datetime | None = None) -
     """REQ-RAD-008: send each open conflict to Tower, at most once per second; return the message IDs.
 
     Conflicts whose condition no longer holds, whose aircraft is no longer
-    queued, or that belong to an earlier request are forgotten, so they are
+    queued (emergencies excepted, REQ-TWR-013), or that belong to an earlier request are forgotten, so they are
     raised afresh if they return. The "last sent" time is shared, so several
     Radar processes do not multiply the messages.
     """
@@ -69,12 +78,15 @@ def send_conflict_signals(db: MessageDatabase, *, now: datetime | None = None) -
     store = AircraftStore(db)
     with db.transaction():
         queued = _queued_landings(db)
-        open_conflicts = {
-            conflict_key(aircraft.id, reason): (aircraft.id, reason, queued[aircraft.id])
-            for aircraft in store.list()
-            if aircraft.id in queued
-            for reason in detect_conflicts(aircraft)
-        }
+        requests = {row["payload"]["aircraft_id"]: row["payload"]
+                    for row in db.list_shared_state(category="request")}
+        open_conflicts = {}
+        for aircraft in store.list():
+            for reason in detect_conflicts(aircraft):
+                request_id = (_emergency_request_id(requests.get(aircraft.id)) if reason == EMERGENCY
+                              else queued.get(aircraft.id))
+                if request_id is not None:
+                    open_conflicts[conflict_key(aircraft.id, reason)] = (aircraft.id, reason, request_id)
         records = {row["key"]: row["payload"] for row in db.list_shared_state(category=CONFLICT_CATEGORY)}
         for key, record in records.items():
             if key not in open_conflicts or record["request_id"] != open_conflicts[key][2]:

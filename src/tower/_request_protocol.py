@@ -41,6 +41,10 @@ def publish_decision(db, decision, *, legacy):
     return send_to_clients(db, content, message_type=message_type, metadata=metadata)
 
 
+# request_id Radar sends for an emergency on an aircraft with no runway request.
+NO_REQUEST = 'no-request'
+
+
 def parse_r2_event(message):
     """Decode the proposed Radar-to-Tower R2 wire contract."""
     metadata = parse_request_metadata(message.metadata)

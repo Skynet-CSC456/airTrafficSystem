@@ -23,7 +23,7 @@ export function buildCommandAlerts(events: Event[]) {
     } else if (!alerts.has(id)) {
       const detail = separation ? data.aircraft_ids?.join(' and ') ?? '' : `${data.aircraft_id} · ${data.reason.replaceAll('_', ' ')}`;
       const emergency = !separation && data.reason === 'emergency';
-      alerts.set(id, {event, severity: separation || emergency ? 1 : 2,
+      alerts.set(id, {event, severity: emergency ? 0 : separation ? 1 : 2,
         title: separation ? 'Unsafe separation' : emergency ? 'Emergency' : 'Conflict', detail});
     }
   }

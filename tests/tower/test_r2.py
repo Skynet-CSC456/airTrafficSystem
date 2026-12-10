@@ -452,7 +452,7 @@ def test_emergency_follows_the_conflict_message_workflow(system):
     conflict(db, 'B', 'emergency', 'BE', emergency=True)
     run_cycle(db, tower)
     (alert,) = messages(db, Team.COMMAND, 'conflict')
-    assert (alert.content, alert.metadata['severity'], alert.metadata['reason']) == ('Emergency', 1, 'emergency')
+    assert (alert.content, alert.metadata['severity'], alert.metadata['reason']) == ('Emergency', 0, 'emergency')
     (applied,) = messages(db, Team.RADAR, 'conflict_priority_applied')
     assert not messages(db, Team.COMMAND, 'conflict_resolved')
     db.send_message(Team.RADAR, Team.TOWER, 'Conflict Resolved', message_type='conflict_resolved',
@@ -460,7 +460,7 @@ def test_emergency_follows_the_conflict_message_workflow(system):
                                   reason='emergency', timestamp=datetime.now(timezone.utc).isoformat()))
     run_cycle(db, tower)
     (resolved,) = messages(db, Team.COMMAND, 'conflict_resolved')
-    assert resolved.metadata['severity'] == 1
+    assert resolved.metadata['severity'] == 0
 
 
 def test_emergency_flag_must_match_reason(system):
@@ -470,3 +470,23 @@ def test_emergency_flag_must_match_reason(system):
     run_cycle(db, tower)
     assert queue(tower) == list('AB')
     assert not messages(db, Team.COMMAND, 'conflict')
+
+
+def test_queued_departure_emergency_moves_to_top(system):
+    db, tower, store, clock, path = system
+    queued_landings(tower, store, 'AB')
+    plane(store, 'Q', parked=True, longitude=-30)
+    tower.request_runway('Q', 'Q', 'JFK', 'departure')
+    assert queue(tower)[-1] == 'Q'
+    conflict(db, 'Q', 'emergency', 'QE', emergency=True)
+    run_cycle(db, tower)
+    assert queue(tower)[0] == 'Q'
+
+
+def test_only_an_emergency_may_omit_the_runway_request(system):
+    db, tower, store, clock, path = system
+    for name, reason, flag in (('A', 'emergency', True), ('B', 'low_fuel', False)):
+        send(db, 'conflict', name, request_id='no-request', aircraft_id=name, reason=reason, emergency=flag)
+    run_cycle(db, tower)
+    assert [m.metadata['aircraft_id'] for m in messages(db, Team.COMMAND, 'conflict')] == ['A']
+    assert len(messages(db, Team.RADAR, 'tower_r2_rejected')) == 1

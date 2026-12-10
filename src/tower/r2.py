@@ -9,7 +9,7 @@ from time import time
 from uuid import uuid4
 
 from src.db import Team
-from src.tower._request_protocol import send_r2_message
+from src.tower._request_protocol import NO_REQUEST, send_r2_message
 from src.tower._r2_policy import (
     DELAY_ADVANCES, RUNWAY_DELAY_SECONDS, advance_in_queue, current_airborne,
     corrective_target, move_to_emergency_front, separation, unsafe_separation,
@@ -95,18 +95,22 @@ class TowerR2Service(OccupancyTowerService):
         emergency = event['reason'] == 'emergency'
         if not emergency and event['reason'] not in DELAY_ADVANCES:
             raise ValueError('Unknown nonemergency conflict reason')
-        if decision['outcome'] != 'queued' or decision['operation'] != 'landing':
+        queued = decision is not None and decision['outcome'] == 'queued'
+        # An emergency is alerted wherever the aircraft is; other conflicts need a queued landing.
+        if not emergency and not (queued and decision['operation'] == 'landing'):
             raise ValueError('Conflict priority requires a currently queued request')
         request_id = event['request_id']
         response = {key: event[key] for key in ('event_id', 'request_id', 'aircraft_id', 'reason', 'timestamp')}
         send_r2_message(self._db, Team.COMMAND, 'conflict', 'Emergency' if emergency else 'Conflict',
-                        {**response, 'severity': 1 if emergency else 2})
-        request_ids = [row['request_id'] for row in self._requests.queued_rows(decision['airport_id'])]
+                        {**response, 'severity': 0 if emergency else 2})
+        request_ids = ([row['request_id'] for row in self._requests.queued_rows(decision['airport_id'])]
+                       if queued else [])
         emergencies = self._requests.emergency_ids()
         order, advance = None, 0
         if emergency:
-            self._requests.mark_emergency(request_id)
-            if request_id not in emergencies:
+            if decision is not None:
+                self._requests.mark_emergency(request_id)
+            if queued and request_id not in emergencies:
                 order = move_to_emergency_front(request_ids, request_id, emergencies)
         else:
             advance = DELAY_ADVANCES[event['reason']]
@@ -137,7 +141,7 @@ class TowerR2Service(OccupancyTowerService):
             send_r2_message(self._db, Team.COMMAND, 'conflict_resolved', 'Conflict Resolved',
                             {**{field: event[field] for field in fields},
                              'timestamp': event['timestamp'],
-                             'severity': 1 if event['reason'] == 'emergency' else 2})
+                             'severity': 0 if event['reason'] == 'emergency' else 2})
 
     def _confirm_separation(self, event):
         for row in self._db.list_shared_state(category='tower_r2_separation'):
@@ -181,7 +185,9 @@ class TowerR2Service(OccupancyTowerService):
                         break
                 return
             decision = self.get_decision(event['request_id'])
-            if decision is None or decision['aircraft_id'] != event['aircraft_id']:
+            unrequested = (event['type'] == 'conflict' and event['reason'] == 'emergency'
+                           and event['request_id'] == NO_REQUEST)
+            if not unrequested and (decision is None or decision['aircraft_id'] != event['aircraft_id']):
                 raise ValueError('R2 request does not belong to this aircraft')
             if event['type'] == 'conflict':
                 self._prioritize(decision, event)

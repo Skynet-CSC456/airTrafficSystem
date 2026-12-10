@@ -273,3 +273,23 @@ def test_declared_emergency_is_signalled_like_a_conflict():
     assert AircraftState(**base).emergency is None
     with pytest.raises(ValueError):
         AircraftState(**base, emergency='yes')
+
+
+@pytest.mark.parametrize('runway_requested', [False, True])
+def test_emergency_is_signalled_once_even_when_not_queued(db, tower, runway_requested):
+    """REQ-TWR-013: with no request, or already cleared, Command is still alerted."""
+    AircraftStore(db).create(plane('AC1', emergency=True))
+    if runway_requested:
+        request_runway(db, 'AC1', 'landing')
+        assert send_conflict_signals(db, now=NOW) == []       # waits for Tower to answer the request
+        tower.cycle()
+        process_tower_decisions(db)
+        assert get_request(db, 'AC1')['status'] == 'cleared'
+    assert len(send_conflict_signals(db, now=NOW)) == 1
+    tower.cycle()
+    process_conflict_resolutions(db)
+    tower.cycle()
+    assert send_conflict_signals(db, now=NOW + timedelta(seconds=2)) == []
+    (alert,) = tower.messages_to(Team.COMMAND, 'conflict')
+    assert (alert.content, alert.metadata['severity']) == ('Emergency', 0)
+    assert len(tower.messages_to(Team.COMMAND, 'conflict_resolved')) == 1
