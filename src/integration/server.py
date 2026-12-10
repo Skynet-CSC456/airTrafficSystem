@@ -68,8 +68,6 @@ def make_server(app, host='127.0.0.1', port=8765, frontend=None):
                         return self.json_response(200,app.update_aircraft(unquote(path[len('/api/aircraft/'):]),payload))
                     if self.command=='POST' and path=='/api/requests':
                         return self.json_response(202,app.request_clearance(payload))
-                    if self.command=='POST' and path=='/api/conflict-mode':
-                        return self.json_response(200,app.set_conflict_mode(payload))
                     if self.command=='POST' and path=='/api/hold':
                         return self.json_response(200,app.hold(payload))
                     if self.command=='POST' and path.startswith('/api/operations/') and path.endswith('/begin'):

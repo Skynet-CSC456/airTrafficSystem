@@ -27,6 +27,7 @@ class AircraftState:
     runway_id: str | None = None  # runway assigned by Tower, if any
     delay_hours: float | None = None  # hours behind schedule; None = not reported
     fuel_percent: float | None = None  # fuel left, 0-100; None = not reported
+    emergency: str | None = None  # hijacking or sick_passenger; None = no emergency
 
     def __post_init__(self):
         if not isinstance(self.id, str) or not self.id.strip():
@@ -49,6 +50,8 @@ class AircraftState:
             value = getattr(self, name)
             if value is not None and (isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or not lower <= value <= upper):
                 raise ValueError(f"Invalid {name}: {value!r}")
+        if self.emergency not in (None, "hijacking", "sick_passenger"):
+            raise ValueError("Emergency must be hijacking, sick_passenger, or None")
 
 
 class AircraftStore:
@@ -68,12 +71,13 @@ class AircraftStore:
                     timestamp TEXT NOT NULL,
                     runway_id TEXT NULL,
                     delay_hours REAL NULL CHECK(delay_hours >= 0),
-                    fuel_percent REAL NULL CHECK(fuel_percent BETWEEN 0 AND 100)
+                    fuel_percent REAL NULL CHECK(fuel_percent BETWEEN 0 AND 100),
+                    emergency TEXT NULL CHECK(emergency IN ('hijacking','sick_passenger'))
                 )
             """)
             # Databases created before REQ-RAD-006 / REQ-RAD-008 lack these columns; add them in place.
             columns = {row["name"] for row in self.connection.execute("PRAGMA table_info(aircraft)")}
-            for column in ("runway_id TEXT NULL", "delay_hours REAL NULL", "fuel_percent REAL NULL"):
+            for column in ("runway_id TEXT NULL", "delay_hours REAL NULL", "fuel_percent REAL NULL", "emergency TEXT NULL"):
                 if column.split()[0] not in columns:
                     self.connection.execute(f"ALTER TABLE aircraft ADD COLUMN {column}")
             self.connection.execute("""
@@ -98,6 +102,7 @@ class AircraftStore:
             'runway_id': state.runway_id,
             'delay_hours': state.delay_hours,
             'fuel_percent': state.fuel_percent,
+            'emergency': state.emergency,
             'fresh': True,
         }
         self.connection.execute(
@@ -115,7 +120,7 @@ class AircraftStore:
     def create(self, state: AircraftState) -> AircraftState:
         with self.db.transaction():
             self.connection.execute(
-                "INSERT INTO aircraft (id, latitude, longitude, status, altitude, timestamp, runway_id, delay_hours, fuel_percent) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO aircraft (id, latitude, longitude, status, altitude, timestamp, runway_id, delay_hours, fuel_percent, emergency) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 tuple(asdict(state).values()),
             )
             self._save_shared_state(state)
@@ -139,10 +144,11 @@ class AircraftStore:
                 raise KeyError(state.id)
             cursor = self.connection.execute("""
                 UPDATE aircraft SET latitude=?, longitude=?, status=?, altitude=?, timestamp=?,
-                    delay_hours=COALESCE(?, delay_hours), fuel_percent=COALESCE(?, fuel_percent)
+                    delay_hours=COALESCE(?, delay_hours), fuel_percent=COALESCE(?, fuel_percent),
+                    emergency=?
                 WHERE id=? AND timestamp < ?
             """, (state.latitude, state.longitude, state.status, state.altitude,
-                  state.timestamp, state.delay_hours, state.fuel_percent, state.id, state.timestamp))
+                  state.timestamp, state.delay_hours, state.fuel_percent, state.emergency, state.id, state.timestamp))
             if cursor.rowcount == 1:
                 self._save_shared_state(self.get(state.id))
         return cursor.rowcount == 1

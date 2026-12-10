@@ -15,6 +15,8 @@ DELAY_2H = "delay_2h"
 DELAY_4H = "delay_4h"
 LOW_FUEL = "low_fuel"
 LOW_FUEL_PERCENT = 25  # below this, the aircraft is low on fuel (non-emergency)
+HIJACKING = "hijacking"
+SICK_PASSENGER = "sick_passenger"
 
 
 def detect_conflicts(aircraft: AircraftState) -> list[str]:
@@ -27,4 +29,6 @@ def detect_conflicts(aircraft: AircraftState) -> list[str]:
             reasons.append(DELAY_2H)
     if aircraft.fuel_percent is not None and aircraft.fuel_percent < LOW_FUEL_PERCENT:
         reasons.append(LOW_FUEL)
+    if aircraft.emergency is not None:
+        reasons.append(aircraft.emergency)
     return reasons

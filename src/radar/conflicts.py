@@ -20,7 +20,7 @@ from uuid import uuid4
 
 from src.db import MessageDatabase
 from src.radar.aircraft import AircraftStore
-from src.radar.conflict_rules import detect_conflicts
+from src.radar.conflict_rules import HIJACKING, SICK_PASSENGER, detect_conflicts
 from src.radar.tower_inbox import send_to_tower, unprocessed_tower_messages
 
 CONFLICT_TYPE = "conflict"
@@ -91,7 +91,7 @@ def send_conflict_signals(db: MessageDatabase, *, now: datetime | None = None) -
             event_id = record["event_id"] if record else f"conflict-{aircraft_id}-{reason}-{uuid4().hex[:8]}"
             message_id = send_to_tower(db, CONFLICT_TYPE, f"Conflict: {aircraft_id} {reason.replace('_', ' ')}", {
                 "event_id": event_id, "request_id": request_id, "aircraft_id": aircraft_id,
-                "reason": reason, "emergency": False,
+                "reason": reason, "emergency": reason in (HIJACKING, SICK_PASSENGER),
             }, now=now)
             db.upsert_shared_state(key, {
                 "aircraft_id": aircraft_id,

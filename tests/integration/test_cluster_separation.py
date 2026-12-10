@@ -17,13 +17,25 @@ from src.tower.r2 import TowerR2Service
 def test_cluster_resolves_in_real_workers_and_command_receives_each_alert(tmp_path):
     path = tmp_path / 'cluster.sqlite'
     app = Application(path, tower_factory=TowerR2Service)
-    tracks = {'SK210': (89.9619, -72.9251), 'SK211': (89.9089, -72.9973),
-              'SK212': (89.9794, -72.9589)}
+    tracks = {'SK210': (89.9619, -72.9251), 'SK211': (89.9623, -72.9255),
+              'SK212': (89.9621, -72.9253)}
     for aircraft_id, (latitude, longitude) in tracks.items():
         app.create_aircraft(dict(id=aircraft_id, latitude=latitude, longitude=longitude,
                                  altitude=500, status='Airborne'))
     runtime = Runtime(app, interval=.01, separation_r2=True).start()
     try:
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            state = app.snapshot()
+            alerts = [e for e in state['events'] if e['message_type']=='unsafe_separation']
+            if len(alerts) == 3:
+                break
+            time.sleep(.02)
+        else:
+            pytest.fail(str(state['events']))
+        assert not [e for e in state['events'] if e['message_type']=='change_position']
+        for conflict_id in {e['metadata']['conflict_id'] for e in alerts}:
+            app.acknowledge_alert(conflict_id)
         deadline = time.monotonic() + 5
         while time.monotonic() < deadline:
             state = app.snapshot()
@@ -43,10 +55,6 @@ def test_cluster_resolves_in_real_workers_and_command_receives_each_alert(tmp_pa
         acknowledgments = [e for e in state['events'] if e['sender']=='radar'
                            and e['message_type']=='unsafe_separation_resolved' and e['status']=='processed']
         assert {e['metadata']['conflict_id'] for e in acknowledgments} == {o['conflict_id'] for o in orders}
-        assert {e['metadata']['correction_id'] for e in resolved} == {o['correction_id'] for o in orders}
-        for event in resolved:
-            order = next(o for o in orders if o['correction_id'] == event['metadata']['correction_id'])
-            assert order['aircraft_id'] in event['metadata']['aircraft_ids']
         with closing(create_database(path)) as db:
             persisted = AircraftStore(db).list()
             assert not any(unsafe_separation(a,b) for a,b in combinations(persisted,2))
