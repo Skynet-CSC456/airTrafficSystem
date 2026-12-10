@@ -14,5 +14,5 @@ When Tower detects that an aircraft is too close to another, it sends Radar an i
 
 ## Traceability
 
-- Source: src/radar/separation.py, src/radar/tower_inbox.py, src/radar/runway_operations.py (radar_tick)
+- Source: src/radar/separation.py, src/radar/tower_inbox.py, src/radar/worker.py (radar_tick)
 - Tests: tests/radar/test_separation.py

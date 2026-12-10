@@ -14,5 +14,5 @@ Radar shall detect non-emergency conflicts from each aircraft's reported delay a
 
 ## Traceability
 
-- Source: src/radar/conflicts.py, src/radar/aircraft.py, src/radar/tower_inbox.py, src/radar/runway_operations.py (radar_tick), messaging_demo.py (delay and fuel prompts)
+- Source: src/radar/conflicts.py, src/radar/conflict_rules.py, src/radar/aircraft.py, src/radar/tower_inbox.py, src/radar/worker.py (radar_tick), messaging_demo.py (delay and fuel prompts)
 - Tests: tests/radar/test_conflicts.py, tests/radar/test_radar_demo.py

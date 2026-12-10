@@ -6,7 +6,7 @@ import pytest
 
 from src.db import Team
 from src.radar.aircraft import AircraftState, AircraftStore
-from src.radar.runway_operations import radar_tick
+from src.radar.worker import radar_tick
 from src.radar.separation import process_unsafe_separation
 from tests.radar.conftest import radar_messages
 

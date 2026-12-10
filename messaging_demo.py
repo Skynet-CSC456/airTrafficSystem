@@ -6,7 +6,7 @@ from src.db import Team, create_database
 from src.radar.aircraft import AircraftState, AircraftStore
 from src.radar.messaging import request_runway
 from src.radar.position_update import update_aircraft_position
-from src.radar.runway_operations import radar_tick
+from src.radar.worker import radar_tick
 from src.tower.messaging import (
     assign_runway_to_aircraft,
     list_airborne_aircraft,

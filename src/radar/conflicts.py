@@ -1,10 +1,7 @@
-"""REQ-RAD-008: detect potential conflicts and signal them to Tower continuously.
+"""REQ-RAD-008: signal potential conflicts to Tower continuously.
 
-Radar detects non-emergency conflicts from each aircraft's reported data:
-
-- late by 2 hours or more  -> ``delay_2h``
-- late by 4 hours or more  -> ``delay_4h`` (replaces delay_2h: one lateness conflict that escalates)
-- fuel below LOW_FUEL_PERCENT -> ``low_fuel``
+Radar detects non-emergency conflicts from each aircraft's reported delay and
+fuel; the rules (2 hours late, 4 hours late, low fuel) are in conflict_rules.py.
 
 While an aircraft's landing request is queued at Tower, Radar sends a version-1
 ``conflict`` message for each open conflict every second until Tower sends
@@ -22,36 +19,20 @@ from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
 from src.db import MessageDatabase
-from src.radar.aircraft import AircraftState, AircraftStore
+from src.radar.aircraft import AircraftStore
+from src.radar.conflict_rules import detect_conflicts
 from src.radar.tower_inbox import send_to_tower, unprocessed_tower_messages
 
 CONFLICT_TYPE = "conflict"
 PRIORITY_APPLIED_TYPE = "conflict_priority_applied"
 RESOLVED_TYPE = "conflict_resolved"
 REJECTED_TYPE = "tower_r2_rejected"
-DELAY_2H = "delay_2h"
-DELAY_4H = "delay_4h"
-LOW_FUEL = "low_fuel"
-LOW_FUEL_PERCENT = 25  # below this, the aircraft is low on fuel (non-emergency)
 SEND_INTERVAL = timedelta(seconds=1)
 # A little slack so a once-a-second background pass is never skipped for arriving a few ms early.
 SEND_TOLERANCE = timedelta(milliseconds=100)
 RECENT_MESSAGE_IDS = 120  # sent message IDs kept per conflict, to match Tower's rejections
 REPLIES_PROCESSED_KEY = "radar:conflict_replies_processed_through"
 CONFLICT_CATEGORY = "conflict"
-
-
-def detect_conflicts(aircraft: AircraftState) -> list[str]:
-    """Conflict reasons for one aircraft's reported delay and fuel (unreported values raise none)."""
-    reasons = []
-    if aircraft.delay_hours is not None:
-        if aircraft.delay_hours >= 4:
-            reasons.append(DELAY_4H)
-        elif aircraft.delay_hours >= 2:
-            reasons.append(DELAY_2H)
-    if aircraft.fuel_percent is not None and aircraft.fuel_percent < LOW_FUEL_PERCENT:
-        reasons.append(LOW_FUEL)
-    return reasons
 
 
 def conflict_key(aircraft_id: str, reason: str) -> str:

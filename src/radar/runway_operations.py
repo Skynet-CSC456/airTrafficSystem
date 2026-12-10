@@ -19,9 +19,8 @@ from datetime import datetime, timedelta, timezone
 
 from src.db import MessageDatabase
 from src.radar.aircraft import AircraftState, AircraftStore
-from src.radar.conflicts import process_conflict_resolutions, send_conflict_signals
-from src.radar.messaging import get_request, process_tower_decisions, save_request
-from src.radar.separation import process_unsafe_separation
+from src.radar.messaging import get_request, save_request
+from src.radar.parking import next_parking_stand
 from src.radar.tower_inbox import send_to_tower
 
 TIME_FORMAT = "%Y-%m-%dT%H:%M:%S"
@@ -30,22 +29,6 @@ TIME_FORMAT = "%Y-%m-%dT%H:%M:%S"
 RUNWAY_OPERATION_SECONDS = 30
 DEPARTURE_ALTITUDE = 300  # meters, once the aircraft has taken off
 OPERATION_FINISHED_TYPE = "operation_finished"
-
-# Parking stands (latitude, longitude): a column on the east side of the airport,
-# clear of the runways drawn on the Command map.
-PARKING_STANDS = (
-    (40.6463, -73.7711),
-    (40.6438, -73.7711),
-    (40.6413, -73.7711),
-    (40.6388, -73.7711),
-    (40.6363, -73.7711),
-)
-
-
-def next_parking_stand(aircraft: list[AircraftState], aircraft_id: str) -> tuple[float, float]:
-    """First stand no other aircraft is on; when all are taken, the last stand is shared."""
-    occupied = {(plane.latitude, plane.longitude) for plane in aircraft if plane.id != aircraft_id}
-    return next((stand for stand in PARKING_STANDS if stand not in occupied), PARKING_STANDS[-1])
 
 
 def _operation_due(request: dict | None, aircraft: AircraftState, now: datetime) -> bool:
@@ -93,20 +76,4 @@ def complete_runway_operations(db: MessageDatabase, *, now: datetime | None = No
             "request_id": request["request_id"], "aircraft_id": current.id, "operation": request["request_type"],
         }, now=now)
         finished.append((current.id, result))
-    return finished
-
-
-def radar_tick(db: MessageDatabase) -> list[tuple[str, str]]:
-    """One pass of Radar's background work, run every second by the demo.
-
-    Handle Tower's messages first (runway decisions, resolved or rejected
-    conflicts, unsafe-separation moves), then finish due runway operations
-    (REQ-RAD-007) and finally signal any open conflicts (REQ-RAD-008).
-    Returns the runway operations finished.
-    """
-    process_tower_decisions(db)
-    process_conflict_resolutions(db)
-    process_unsafe_separation(db)
-    finished = complete_runway_operations(db)
-    send_conflict_signals(db)
     return finished
