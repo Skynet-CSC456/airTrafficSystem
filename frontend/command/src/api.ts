@@ -60,6 +60,7 @@ export const api = {
   createAircraft: (data: AircraftInput) => call<AircraftInput>('/aircraft', 'POST', data),
   updateAircraft: (id: string, data: Omit<AircraftInput, 'id'>) => call<AircraftInput>('/aircraft/' + encodeURIComponent(id), 'PATCH', data),
   request: (aircraft_id: string, operation: Operation, request_id: string = crypto.randomUUID()) => call('/requests', 'POST', { aircraft_id, operation, request_id }),
+  emergency: (aircraft_id: string, reason: string) => call('/emergencies', 'POST', { aircraft_id, reason }),
   addRunway: (runway_id: string) => call('/runways', 'POST', { runway_id }),
   hold: (enabled: boolean) => call('/hold', 'POST', { enabled }),
   setConflictMode: (mode: ConflictMode) => call<{ mode: ConflictMode }>('/conflict-mode', 'POST', { mode }),
