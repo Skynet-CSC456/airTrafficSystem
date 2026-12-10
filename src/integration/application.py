@@ -305,7 +305,7 @@ class Application:
                             for row in db.list_shared_state(category='command_alert_ack')],
                         'alert_events':sorted((event for event in messages if event['sender']=='tower'
                             and event['recipient']=='command' and event['status']=='received'
-                            and event['message_type'] in ('conflict','conflict_resolved',
+                            and event['message_type'] in ('conflict','conflict_resolved','emergency','emergency_resolved',
                                                           'unsafe_separation','unsafe_separation_resolved',
                                                           'unsafe_separation_ended')),
                             key=lambda event:event['id']),
