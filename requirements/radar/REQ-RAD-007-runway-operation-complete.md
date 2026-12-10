@@ -19,5 +19,5 @@ When Tower clears an aircraft for a runway, Radar shall carry out the landing or
 
 ## Traceability
 
-- Source: src/radar/runway_operations.py, src/radar/messaging.py (completed departures), src/command/dashboard.py, messaging_demo.py (background Radar tracker)
+- Source: src/radar/runway_operations.py, src/radar/parking.py, src/radar/worker.py (radar_tick), src/radar/messaging.py (completed departures), src/command/dashboard.py, messaging_demo.py (background Radar tracker)
 - Tests: tests/radar/test_runway_operations.py, tests/command/test_dashboard.py

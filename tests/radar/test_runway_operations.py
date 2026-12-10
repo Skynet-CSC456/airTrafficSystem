@@ -7,13 +7,9 @@ import pytest
 from src.db import Team, create_database
 from src.radar.aircraft import AircraftState, AircraftStore
 from src.radar.messaging import get_request, process_tower_decisions, request_runway
-from src.radar.runway_operations import (
-    PARKING_STANDS,
-    RUNWAY_OPERATION_SECONDS,
-    complete_runway_operations,
-    next_parking_stand,
-    radar_tick,
-)
+from src.radar.parking import PARKING_STANDS, next_parking_stand
+from src.radar.runway_operations import RUNWAY_OPERATION_SECONDS, complete_runway_operations
+from src.radar.worker import radar_tick
 from tests.radar.conftest import radar_messages
 
 T = '2026-11-05T12:00:00'

@@ -8,15 +8,14 @@ import pytest
 
 from src.db import Team, create_database
 from src.radar.aircraft import AircraftState, AircraftStore
+from src.radar.conflict_rules import LOW_FUEL_PERCENT, detect_conflicts
 from src.radar.conflicts import (
-    LOW_FUEL_PERCENT,
     conflict_key,
-    detect_conflicts,
     process_conflict_resolutions,
     send_conflict_signals,
 )
 from src.radar.messaging import get_request, process_tower_decisions, request_runway
-from src.radar.runway_operations import radar_tick
+from src.radar.worker import radar_tick
 from tests.radar.conftest import Tower, radar_messages
 
 T = '2026-11-05T12:00:00'
