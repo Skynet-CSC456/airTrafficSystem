@@ -132,7 +132,7 @@ class AirportDatabase:
                  "request_id": r["request_id"], "aircraft_id": r["aircraft_id"],
                  "occupied_until": None} for r in rows]
 
-    def _project(self, airport_id):
+    def refresh_views(self, airport_id):
         """Refresh compatibility views within the caller's transaction."""
         for runway in self.list_runways(airport_id):
             key = self._runway_key(airport_id, runway["id"])
@@ -153,7 +153,7 @@ class AirportDatabase:
                 WHERE airport_id=?""", (perimeter, latitude, longitude, airport_id))
             if not cursor.rowcount:
                 raise ValueError("Airport not found")
-            self._project(airport_id)
+            self.refresh_views(airport_id)
 
     def _require_idle(self, airport_id, runway_id=None, *, include_queue=True):
         query = "SELECT 1 FROM tower_requests WHERE airport_id=? AND "
@@ -165,10 +165,18 @@ class AirportDatabase:
         if self.connection.execute(query, args).fetchone():
             raise ValueError("Complete active requests before changing or deleting this resource")
 
+    def _require_unparked(self, airport_id, runway_id=None):
+        for row in self.db.list_shared_state(category="tower_stationary"):
+            record = row["payload"]
+            if (record["phase"] == "parked" and record["airport_id"] == airport_id
+                    and runway_id in (None, record["runway_id"])):
+                raise ValueError("An aircraft is parked on this resource")
+
     def delete_airport(self, airport_id):
         """Reject deletion with active requests; retain terminal request audit history."""
         with self.db.transaction():
             self._require_idle(airport_id)
+            self._require_unparked(airport_id)
             runways = self.list_runways(airport_id)
             if not self.connection.execute("DELETE FROM airports WHERE airport_id=?", (airport_id,)).rowcount:
                 raise ValueError("Airport not found")
@@ -185,7 +193,7 @@ class AirportDatabase:
                 self.connection.execute("""INSERT INTO runways
                     (airport_id,runway_id,available,timestamp,mode) VALUES (?,?,?,?,?)""",
                     (airport_id, runway_id, int(available), current_timestamp(), mode))
-                self._project(airport_id)
+                self.refresh_views(airport_id)
         except IntegrityError as exc:
             raise ValueError("Airport not found or runway already exists") from exc
 
@@ -201,12 +209,14 @@ class AirportDatabase:
         self._validate_runway(mode, available)
         with self.db.transaction():
             self._require_idle(airport_id, runway_id, include_queue=False)
+            if available:
+                self._require_unparked(airport_id, runway_id)
             cursor = self.connection.execute("""UPDATE runways SET available=?,mode=?,timestamp=?
                 WHERE airport_id=? AND runway_id=?""",
                 (int(available), mode, current_timestamp(), airport_id, runway_id))
             if not cursor.rowcount:
                 raise ValueError("Runway not found")
-            self._project(airport_id)
+            self.refresh_views(airport_id)
 
     def update_runway_status(self, airport_id, runway_id, available):
         with self.db.transaction():
@@ -218,12 +228,13 @@ class AirportDatabase:
     def delete_runway(self, airport_id, runway_id):
         with self.db.transaction():
             self._require_idle(airport_id, runway_id)
+            self._require_unparked(airport_id, runway_id)
             if not self.connection.execute("DELETE FROM runways WHERE airport_id=? AND runway_id=?",
                                            (airport_id, runway_id)).rowcount:
                 raise ValueError("Runway not found")
             self.connection.execute("DELETE FROM shared_state WHERE key=?",
                                     (self._runway_key(airport_id, runway_id),))
-            self._project(airport_id)
+            self.refresh_views(airport_id)
 
     def notify_runway_status(self, airport_id, runway_id):
         with self.db.transaction():

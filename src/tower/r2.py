@@ -111,7 +111,7 @@ class TowerR2Service(OccupancyTowerService):
                 order = advance_in_queue(request_ids, event['request_id'], change, floor=floor)
                 self._requests.save_order(order, event['request_id'], advance)
                 self._promote(decision['airport_id'])
-        applied = {**response, 'timestamp': datetime.now(timezone.utc).isoformat()}
+        applied = {**response, 'timestamp': datetime.fromtimestamp(self._clock(), timezone.utc).isoformat()}
         self._db.upsert_shared_state('tower_r2_conflict:' + event['event_id'],
                                      {**applied, 'active': True}, category='tower_r2_conflict')
         send_r2_message(self._db, Team.RADAR, 'conflict_priority_applied', 'Conflict priority applied', applied)

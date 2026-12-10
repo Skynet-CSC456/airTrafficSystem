@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from src.db import Message, MessageDatabase, Team
 from src.radar.aircraft import AircraftState, AircraftStore
+from src.tower._inbox import drain_inbox
 from src.tower._request_protocol import parse_request_metadata, send_to_clients
 from src.tower.airport import AirportDatabase, current_timestamp
 from src.tower.service import TowerService
@@ -109,37 +110,27 @@ def process_requests(db: MessageDatabase, *, limit: int = 100, service_factory=T
     if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
         raise ValueError("limit must be a positive integer")
     service = service_factory(db)
-    results = []
-    for _ in range(limit):
-        with db.transaction():
-            candidate = db.connection.execute("""SELECT id FROM messages
-                WHERE sender_team='radar' AND recipient_team='tower' AND message_type='runway_request'
-                AND NOT EXISTS (SELECT 1 FROM tower_processed_messages WHERE message_id=messages.id)
-                ORDER BY id LIMIT 1""").fetchone()
-            if candidate is None:
-                break
-            message = db.receive_messages(Team.TOWER, message_id=candidate[0], limit=1)[0]
-            metadata = message.metadata
-            try:
-                metadata = parse_request_metadata(metadata)
-                result = service.request_runway(metadata.get("request_id"),metadata.get("aircraft_id"),
-                    metadata.get("airport_id"),metadata.get("operation"),runway_id=metadata.get("runway_id"))
-            except (ValueError, TypeError) as exc:
-                # Invalid envelope cannot be a durable request, but its message ID
-                # still provides deterministic correlation and once-only handling.
-                fields = metadata if isinstance(metadata, dict) else {}
-                result = {"schema_version":1,"request_id":fields.get("request_id"),
-                          "aircraft_id":fields.get("aircraft_id"),"airport_id":fields.get("airport_id"),
-                          "operation":fields.get("operation"),"outcome":"rejected","status":"rejected",
-                          "runway_id":None,"queue_position":None,"reason":str(exc),
-                          "timestamp":current_timestamp(),"source_message_id":message.id}
-                send_to_clients(db, "Rejected malformed runway request",
-                                message_type="runway_response", metadata=result)
-            db.connection.execute("INSERT INTO tower_processed_messages VALUES (?,?)",
-                                  (message.id,current_timestamp()))
-            db.connection.execute("UPDATE messages SET read_at=CURRENT_TIMESTAMP WHERE id=?", (message.id,))
-            results.append(result)
-    return results
+
+    def handle(message):
+        metadata = message.metadata
+        try:
+            metadata = parse_request_metadata(metadata)
+            return service.request_runway(metadata.get("request_id"),metadata.get("aircraft_id"),
+                metadata.get("airport_id"),metadata.get("operation"),runway_id=metadata.get("runway_id"))
+        except (ValueError, TypeError) as exc:
+            # Invalid envelope cannot be a durable request, but its message ID
+            # still provides deterministic correlation and once-only handling.
+            fields = metadata if isinstance(metadata, dict) else {}
+            result = {"schema_version":1,"request_id":fields.get("request_id"),
+                      "aircraft_id":fields.get("aircraft_id"),"airport_id":fields.get("airport_id"),
+                      "operation":fields.get("operation"),"outcome":"rejected","status":"rejected",
+                      "runway_id":None,"queue_position":None,"reason":str(exc),
+                      "timestamp":current_timestamp(),"source_message_id":message.id}
+            send_to_clients(db, "Rejected malformed runway request",
+                            message_type="runway_response", metadata=result)
+            return result
+
+    return drain_inbox(db, ("runway_request",), handle, limit=limit)
 
 
 if __name__ == "__main__":
