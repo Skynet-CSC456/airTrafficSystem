@@ -9,6 +9,7 @@ from urllib.parse import urlsplit, unquote
 from src.integration.application import Application, InputError
 from src.integration.runtime import Runtime
 from src.tower.r2 import TowerR2Service
+from src.tower.r3 import TowerR3Service
 
 
 def make_server(app, host='127.0.0.1', port=8765, frontend=None):
@@ -98,12 +99,17 @@ def main():
     parser.add_argument('--frontend',type=Path)
     parser.add_argument('--separation-r2',action=argparse.BooleanOptionalAction,default=True,
                         help='Enable Tower/Radar unsafe-separation detection (use --no-separation-r2 to disable)')
+    parser.add_argument("--emergency-r3", action="store_true", help="Enable Tower R3 and existing R2 behavior")
     args=parser.parse_args()
-    options = {"tower_factory": TowerR2Service} if args.separation_r2 else {}
+    options = {}
+    if args.emergency_r3:
+        options["tower_factory"] = TowerR3Service
+    elif args.separation_r2:
+        options["tower_factory"] = TowerR2Service
     app=Application(args.database, **options)
     # Hold remains an internal test fixture; the normal UI always runs operations.
     app.hold({'enabled':False})
-    runtime=Runtime(app, separation_r2=args.separation_r2).start()
+    runtime=Runtime(app, separation_r2=args.separation_r2 or args.emergency_r3).start()
     server=make_server(app,port=args.port,frontend=args.frontend)
     print(f'Skynet Command: http://127.0.0.1:{server.server_port} | database: {app.database}',flush=True)
     try:server.serve_forever()

@@ -22,15 +22,8 @@ export function buildCommandAlerts(events: Event[]) {
       if (!closed.has(id)) closed.set(id, { time: event.sent_at, ended, detail });
     } else if (!alerts.has(id)) {
       const detail = separation ? data.aircraft_ids?.join(' and ') ?? '' : `${data.aircraft_id} · ${data.reason.replaceAll('_', ' ')}`;
-      let severity = 2;
-
-if (separation) {
-  severity = 1;
-} else if (event.message_type === 'emergency') {
-  severity = 0;
-}
-
-alerts.set(id, { event, severity, detail });
+      const severity = separation ? 1 : event.message_type === 'emergency' ? 0 : 2;
+      alerts.set(id, { event, severity, detail });
     }
   }
   const rows = [...alerts].sort(([a, x], [b, y]) =>

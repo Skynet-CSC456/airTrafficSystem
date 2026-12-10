@@ -27,7 +27,7 @@ export interface ConflictEvent {
   event_id: string;
   aircraft_id: string;
   reason: string;
-  request_id?: string;
+  request_id?: string | null;
   operation?: never;
   previous_queue_position?: number;
   new_queue_position?: number;

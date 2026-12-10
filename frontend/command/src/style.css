@@ -33,3 +33,6 @@
 
 .runway.clearing { border-color: #8c744e; background: #302a22; }
 .runway.clearing span { color: #d7bb83; }
+
+.command-alert.severity-0 { border-color: #fc4552; color: #ffc1c7; }
+.heading-alert-item.severity-0 { border-left: 5px solid #fc4552; color: #ffc1c7; }

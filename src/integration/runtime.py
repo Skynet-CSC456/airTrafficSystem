@@ -5,9 +5,12 @@ from src.db import create_database, Team
 from src.tower.occupancy import process_requests_with_occupancy as process_requests
 from src.integration.consumers import consume
 from src.radar.conflicts import process_conflict_resolutions, send_conflict_signals
+from src.radar.emergencies import process_emergency_actions
 from src.radar.messaging import save_request
 from src.radar.separation import process_unsafe_separation
 from src.tower.r2_worker import run_cycle
+from src.tower.r3 import TowerR3Service
+from src.tower.r3_worker import run_cycle as run_r3_cycle
 
 
 class Runtime:
@@ -41,7 +44,9 @@ class Runtime:
 
     def _tower_cycle(self, db):
         if self.separation_r2:
-            run_cycle(db, self.application.tower_factory(db))
+            tower = self.application.tower_factory(db)
+            cycle = run_r3_cycle if isinstance(tower, TowerR3Service) else run_cycle
+            cycle(db, tower)
         else:
             process_requests(db)
 
@@ -55,6 +60,7 @@ class Runtime:
                     **decision, 'request_type': decision['operation'], 'status': decision['outcome'],
                 })
             process_conflict_resolutions(db)
+            process_emergency_actions(db)
             process_unsafe_separation(db)
             send_conflict_signals(db)
 

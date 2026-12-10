@@ -3,10 +3,10 @@
 from datetime import timezone
 
 from src.db import Team
+from src.shared.emergency_protocol import EMERGENCY_REASONS, EMERGENCY_REPORT, EMERGENCY_RESOLVED
 from src.tower._request_protocol import parse_request_metadata
 
-R3_INPUT_TYPES = ("emergency", "emergency_resolved")
-EMERGENCY_REASONS = ("hijacking", "sick_passenger")
+R3_INPUT_TYPES = (EMERGENCY_REPORT, EMERGENCY_RESOLVED)
 
 
 def parse_r3_event(message):
@@ -17,7 +17,7 @@ def parse_r3_event(message):
         raise ValueError("Expected R3 emergency metadata")
     metadata = dict(message.metadata)
     # PR #41 sends an aircraft-level report without a request ID or timestamp.
-    if message.message_type == "emergency" and "timestamp" not in metadata:
+    if message.message_type == EMERGENCY_REPORT and "timestamp" not in metadata:
         metadata["timestamp"] = message.created_at.replace(tzinfo=timezone.utc).isoformat()
     metadata.setdefault("request_id", None)
     parse_request_metadata(metadata)

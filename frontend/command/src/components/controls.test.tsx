@@ -174,3 +174,18 @@ it('counts down the reported release and follows the backend owner at the deadli
   expect(screen.getByText('NEXT').closest('.runway')).toHaveClass('occupied');
   expect(screen.queryByText('Clearing')).not.toBeInTheDocument();
 });
+
+it('reports either emergency through the aircraft control independently of landing', async () => {
+  const report = vi.spyOn(api, 'emergency').mockResolvedValue({});
+  const land = vi.spyOn(api, 'request').mockResolvedValue({});
+  render(<AircraftTable aircraft={[
+    {...aircraft, status:'Airborne', tower_decision:null},
+    {...aircraft, id:'P', status:'Parked', altitude:0, tower_decision:null},
+  ]} busy={false} execute={execute}/>);
+  const control = screen.getByRole('combobox', {name:'Report emergency for A'});
+  await userEvent.selectOptions(control, 'hijacking');
+  await userEvent.selectOptions(control, 'sick_passenger');
+  expect(report.mock.calls).toEqual([['A', 'hijacking'], ['A', 'sick_passenger']]);
+  expect(land).not.toHaveBeenCalled();
+  expect(screen.getByRole('combobox', {name:'Report emergency for P'})).toBeDisabled();
+});

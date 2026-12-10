@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 
 from src.db import Team
 from src.shared.conflict_mode import DEMO_DELAY_SECONDS, conflict_mode
+from src.shared.emergency_protocol import EMERGENCY_ACTION, EMERGENCY_FIELDS, EMERGENCY_REPORT, EMERGENCY_RESOLVED
 from src.tower._r3_store import PRIORITY_CATEGORY, R3RequestStore
 from src.tower._r3_protocol import send_r3_message
 from src.tower.r2 import TowerR2Service
@@ -25,8 +26,7 @@ class TowerR3Service(TowerR2Service):
 
     def _prioritize_emergency(self, decision, event, *, message_id):
         response = {
-            key: event[key]
-            for key in ("event_id", "request_id", "aircraft_id", "reason", "timestamp")
+            key: event[key] for key in (*EMERGENCY_FIELDS, "timestamp")
         }
 
         if decision is not None:
@@ -36,7 +36,7 @@ class TowerR3Service(TowerR2Service):
         send_r3_message(
             self._db,
             Team.COMMAND,
-            "emergency",
+            EMERGENCY_REPORT,
             "Emergency",
             {**response, "severity": 0},
         )
@@ -63,7 +63,7 @@ class TowerR3Service(TowerR2Service):
         send_r3_message(
             self._db,
             Team.RADAR,
-            "emergency_priority_applied",
+            EMERGENCY_ACTION,
             "Emergency priority applied",
             applied,
         )
@@ -71,7 +71,7 @@ class TowerR3Service(TowerR2Service):
     def _confirm_emergency(self, event):
         key = "tower_r3_emergency:" + event["event_id"]
         row = self._db.get_shared_state(key)
-        fields = ("event_id", "request_id", "aircraft_id", "reason")
+        fields = EMERGENCY_FIELDS
         if row is None or any(
             row["payload"][field] != event[field] for field in fields
         ):
@@ -91,7 +91,7 @@ class TowerR3Service(TowerR2Service):
             send_r3_message(
                 self._db,
                 Team.COMMAND,
-                "emergency_resolved",
+                EMERGENCY_RESOLVED,
                 "Emergency Resolved",
                 {
                     **{field: event[field] for field in fields},
@@ -102,11 +102,11 @@ class TowerR3Service(TowerR2Service):
 
     def apply_event(self, event, *, message_id=None):
         """Handle R3 emergencies; delegate all existing R2 events unchanged."""
-        if event["type"] not in ("emergency", "emergency_resolved"):
+        if event["type"] not in (EMERGENCY_REPORT, EMERGENCY_RESOLVED):
             return super().apply_event(event)
 
         with self._db.transaction():
-            if event["type"] == "emergency_resolved":
+            if event["type"] == EMERGENCY_RESOLVED:
                 self._confirm_emergency(event)
                 return
             if not self._requests.record_event(event):

@@ -47,6 +47,10 @@ export function eventPresentation(event: Event) {
     const after = metadata.new_queue_position;
     const advanced = metadata.positions_advanced;
     label = `Ref ${metadata.event_id.slice(-8)}`;
+    const emergencyReason = metadata.reason.replaceAll('_', ' ');
+    if (event.message_type === 'emergency') description = `${metadata.aircraft_id} reported an emergency · ${emergencyReason}`;
+    if (event.message_type === 'emergency_priority_applied') description = `${metadata.aircraft_id} received emergency landing priority · ${emergencyReason}`;
+    if (event.message_type === 'emergency_resolved') description = `${metadata.aircraft_id} emergency priority confirmed · ${emergencyReason}`;
     if (event.sender === 'tower' && event.recipient === 'command' && event.message_type === 'conflict_resolved' &&
         before != null && after != null && advanced != null && advanced > 0 && before - after === advanced) {
       description = `${metadata.aircraft_id} moved from position ${before} → ${after} · Advanced ${advanced} due to ${metadata.reason.replaceAll('_', ' ')}`;

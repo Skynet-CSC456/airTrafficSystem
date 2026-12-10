@@ -105,3 +105,35 @@ it.each(['hijacking', 'sick_passenger'])(
     expect(updated[2]).toHaveTextContent('Resolved');
   }
 );
+
+it('shows a pre-landing emergency in both alert displays and shares the looping alarm', () => {
+  const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue();
+  const pause = vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {});
+  const acknowledge = vi.spyOn(api, 'acknowledgeAlert').mockResolvedValue({} as never);
+  const event: Event = { id:1, sender:'tower', recipient:'command', message_type:'emergency',
+    status:'received', content:'Emergency', receipt:null, sent_at:'2026-12-10T17:00:00Z',
+    metadata:{event_id:'airborne', aircraft_id:'URGENT', reason:'hijacking', request_id:null} };
+  const ordinary: Event = { ...event, id:2, message_type:'conflict',
+    metadata:{event_id:'fuel', aircraft_id:'ORD', reason:'low_fuel'} };
+  const dashboard = (events: Event[]) => <><CommandAlerts compact events={events}/><CommandAlerts events={events}/></>;
+  try {
+    const { rerender } = render(dashboard([event, ordinary]));
+    expect(screen.getByText('Emergency', {exact:true})).toBeInTheDocument();
+    expect(screen.getByText('Severity 0 · Emergency')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', {name:'Enable alert sound'}));
+    expect(play).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getAllByRole('button', {name:'Acknowledge alert'})[0]);
+    expect(acknowledge).toHaveBeenCalledWith('airborne');
+    expect(screen.getAllByText('Active', {exact:true})).toHaveLength(2);
+    rerender(dashboard([event, ordinary, { ...event, id:3, message_type:'emergency_resolved' }]));
+    expect(screen.getByText('Resolved', {exact:true})).toBeInTheDocument();
+    expect(pause).not.toHaveBeenCalled();
+    rerender(dashboard([event, ordinary, { ...event, id:3, message_type:'emergency_resolved' },
+      { ...ordinary, id:4, message_type:'conflict_resolved' }]));
+    expect(pause).toHaveBeenCalledTimes(1);
+  } finally {
+    play.mockRestore();
+    pause.mockRestore();
+    acknowledge.mockRestore();
+  }
+});
