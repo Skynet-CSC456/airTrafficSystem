@@ -191,3 +191,23 @@ def test_reset_guard_rejects_symlinked_demo_directory(tmp_path):
     with pytest.raises(PermissionError,match='symlink'):
         assert_safe_path(directory/'demo.db',directory)
     assert database.read_text()=='preserved'
+
+def test_configurable_runway_count_survives_reset(tmp_path):
+    path = tmp_path / 'four-runways.db'
+    app = Application(path, reset_root=tmp_path, runway_count=4)
+    state = app.snapshot()
+    assert [r['id'] for r in state['airport']['runways']] == ['R1', 'R2', 'R3', 'R4']
+
+    app.add_runway({'runway_id': 'R5'})
+    assert len(app.snapshot()['airport']['runways']) == 5
+
+    state = app.reset()
+    assert [r['id'] for r in state['airport']['runways']] == ['R1', 'R2', 'R3', 'R4']
+
+    reopened = Application(path, reset_root=tmp_path)
+    assert reopened.runway_count == 4
+    assert [r['id'] for r in reopened.snapshot()['airport']['runways']] == ['R1', 'R2', 'R3', 'R4']
+
+    with pytest.raises(ValueError, match='already configured for 4 runways'):
+        Application(path, reset_root=tmp_path, runway_count=5)
+
