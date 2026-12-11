@@ -94,11 +94,13 @@ def main():
     parser.add_argument('--database',required=True)
     parser.add_argument('--port',type=int,default=8765)
     parser.add_argument('--frontend',type=Path)
+    parser.add_argument('--runways',type=int,
+                        help='Initial runway count for a fresh demo database (default: 10)')
     parser.add_argument('--separation-r2',action=argparse.BooleanOptionalAction,default=True,
                         help='Enable Tower/Radar unsafe-separation detection (use --no-separation-r2 to disable)')
     args=parser.parse_args()
     options = {"tower_factory": TowerR3Service} if args.separation_r2 else {}
-    app=Application(args.database, **options)
+    app=Application(args.database, runway_count=args.runways, **options)
     # Hold remains an internal test fixture; the normal UI always runs operations.
     app.hold({'enabled':False})
     runtime=Runtime(app, separation_r2=args.separation_r2).start()
