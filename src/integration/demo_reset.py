@@ -16,9 +16,11 @@ def assert_safe_path(database, reset_root):
     return path
 
 
-def initialize_demo(db, database, reset_root):
+def initialize_demo(db, database, reset_root, runway_count=10):
     if db.get_shared_state('demo:generation') is None:
         db.upsert_shared_state('demo:generation',{'token':uuid4().hex,'resets':0},category='demo_settings')
+    if db.get_shared_state('demo:runway-count') is None:
+        db.upsert_shared_state('demo:runway-count',{'count':runway_count},category='demo_settings')
     try:
         path = assert_safe_path(database,reset_root)
     except PermissionError:
@@ -47,13 +49,15 @@ def reset_demo(db, store, tower, database, reset_root):
         db.connection.execute('DELETE FROM messages')
         db.connection.execute('DELETE FROM tower_requests')
         for aircraft in store.list(): store.delete(aircraft.id)
-        db.connection.execute("DELETE FROM shared_state WHERE key NOT IN ('demo:identity','demo:occupancy-version','demo:generation')")
-        wanted = {f'R{i}' for i in range(1,11)}
+        db.connection.execute("DELETE FROM shared_state WHERE key NOT IN ('demo:identity','demo:occupancy-version','demo:generation','demo:runway-count')")
+        setting = db.get_shared_state('demo:runway-count')
+        runway_count = setting['payload']['count'] if setting else 10
+        wanted = {f'R{i}' for i in range(1, runway_count + 1)}
         runways = tower.airports.list_runways(AIRPORT_ID)
         for runway in runways:
             if runway['id'] not in wanted: tower.airports.delete_runway(AIRPORT_ID,runway['id'])
         present = {r['id'] for r in runways}
-        for i in range(1,11):
+        for i in range(1, runway_count + 1):
             name = f'R{i}'
             if name not in present: tower.airports.add_runway(AIRPORT_ID,name,mode='mixed')
             else: tower.airports.update_runway(AIRPORT_ID,name,available=True,mode='mixed')
