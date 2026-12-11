@@ -40,7 +40,9 @@ def next_timestamp(previous=None):
 
 
 class Application:
-    def __init__(self, database, *, reset_root=None, tower_factory=TowerService):
+    def __init__(self, database, *, reset_root=None, tower_factory=TowerService, runway_count=None):
+        if runway_count is not None and (type(runway_count) is not int or runway_count < 1):
+            raise ValueError('Runway count must be a positive integer')
         self.database = str(database)
         self.tower_factory = tower_factory
         self.reset_root = reset_root if reset_root is not None else DEFAULT_RESET_ROOT
@@ -49,14 +51,25 @@ class Application:
         with self.lock, closing(create_database(self.database)) as db:
             tower = self.tower_factory(db)
             initialize_receipts(db)
+            saved_runway_count = db.get_shared_state('demo:runway-count')
+            if saved_runway_count is not None:
+                configured_runway_count = saved_runway_count['payload']['count']
+                if runway_count is not None and runway_count != configured_runway_count:
+                    raise ValueError(
+                        f'Demo database is already configured for {configured_runway_count} runways; '
+                        'use a fresh database to change the runway count'
+                    )
+            else:
+                configured_runway_count = 10 if runway_count is None else runway_count
+            self.runway_count = configured_runway_count
             version = db.get_shared_state('demo:occupancy-version')
             if version is None and AircraftStore(db).list():
                 raise ValueError('This session predates stationary runway occupancy. Start a fresh demo database; the old session is preserved.')
             db.upsert_shared_state('demo:occupancy-version',{'version':1},category='demo_settings')
             if tower.airports.get_airport(AIRPORT_ID) is None:
                 tower.airports.create_airport(AIRPORT_ID, 22000, LATITUDE, LONGITUDE,
-                                             [f'R{i}' for i in range(1, 11)])
-            initialize_demo(db,self.database,self.reset_root)
+                                             [f'R{i}' for i in range(1, self.runway_count + 1)])
+            initialize_demo(db,self.database,self.reset_root,self.runway_count)
 
     @contextmanager
     def mutation(self, expected_generation):
