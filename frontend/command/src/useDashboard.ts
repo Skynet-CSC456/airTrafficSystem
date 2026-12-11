@@ -17,7 +17,7 @@ export function useDashboard() {
     try { await action(); await refresh(); } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
   };
   const reset = async () => {
-    if (!window.confirm('Reset Demo? All demo aircraft, requests and messages will be cleared. The airport will return to ten available runways.')) return;
+    if (!window.confirm('Reset Demo? All demo aircraft, requests and messages will be cleared. The airport will return to its configured runway count.')) return;
     setBusy(true); setError(''); ++sequence.current;
     try {
       const result = await api.reset();
